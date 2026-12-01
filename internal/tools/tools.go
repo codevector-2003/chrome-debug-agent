@@ -27,8 +27,8 @@ package tools
 import (
 	"encoding/json"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
+	"github.com/codevector-2003/chrome-debug-agent/internal/llm"
+	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
 )
 
 // Spec describes one tool offered to the model.

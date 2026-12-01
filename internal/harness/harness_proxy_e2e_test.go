@@ -27,13 +27,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/bridge"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/session"
+	"github.com/codevector-2003/chrome-debug-agent/internal/bridge"
+	"github.com/codevector-2003/chrome-debug-agent/internal/evidence"
+	"github.com/codevector-2003/chrome-debug-agent/internal/executor"
+	"github.com/codevector-2003/chrome-debug-agent/internal/ledger"
+	"github.com/codevector-2003/chrome-debug-agent/internal/llm"
+	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
+	"github.com/codevector-2003/chrome-debug-agent/internal/session"
 )
 
 // TestProxyE2E runs the agent in proxy mode against the real mcp-bridge and

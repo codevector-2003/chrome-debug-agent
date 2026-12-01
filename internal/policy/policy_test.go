@@ -23,7 +23,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
+	"github.com/codevector-2003/chrome-debug-agent/internal/snapshot"
 )
 
 // fakeDNS maps host names to addresses. Unknown hosts fail to resolve.

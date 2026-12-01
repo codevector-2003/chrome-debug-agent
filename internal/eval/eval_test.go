@@ -25,9 +25,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/egress"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
+	"github.com/codevector-2003/chrome-debug-agent/internal/egress"
+	"github.com/codevector-2003/chrome-debug-agent/internal/ledger"
+	"github.com/codevector-2003/chrome-debug-agent/internal/llm"
 )
 
 func scenario(name string) Scenario {

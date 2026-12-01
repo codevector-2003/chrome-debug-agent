@@ -27,10 +27,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
+	"github.com/codevector-2003/chrome-debug-agent/internal/executor"
+	"github.com/codevector-2003/chrome-debug-agent/internal/llm"
+	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
+	"github.com/codevector-2003/chrome-debug-agent/internal/snapshot"
 )
 
 // Session is one conversation and its browser.

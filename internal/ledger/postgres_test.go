@@ -28,7 +28,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
+	"github.com/codevector-2003/chrome-debug-agent/internal/evidence"
 )
 
 // testDB creates a fresh database with the ledger schema and returns URLs

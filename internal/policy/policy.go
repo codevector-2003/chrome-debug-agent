@@ -27,7 +27,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
+	"github.com/codevector-2003/chrome-debug-agent/internal/snapshot"
 )
 
 // Mode is the permission mode. An environment sets the ceiling; a session can

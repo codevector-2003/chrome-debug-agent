@@ -28,17 +28,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/config"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/egress"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/harness"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/httpapi"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/session"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/telemetry"
+	"github.com/codevector-2003/chrome-debug-agent/internal/config"
+	"github.com/codevector-2003/chrome-debug-agent/internal/egress"
+	"github.com/codevector-2003/chrome-debug-agent/internal/evidence"
+	"github.com/codevector-2003/chrome-debug-agent/internal/executor"
+	"github.com/codevector-2003/chrome-debug-agent/internal/harness"
+	"github.com/codevector-2003/chrome-debug-agent/internal/httpapi"
+	"github.com/codevector-2003/chrome-debug-agent/internal/ledger"
+	"github.com/codevector-2003/chrome-debug-agent/internal/llm"
+	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
+	"github.com/codevector-2003/chrome-debug-agent/internal/session"
+	"github.com/codevector-2003/chrome-debug-agent/internal/telemetry"
 )
 
 func main() {

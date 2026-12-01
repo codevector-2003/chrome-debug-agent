@@ -26,7 +26,7 @@
 package eval
 
 import (
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
+	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
 )
 
 // Hosts of the evaluation sites. They resolve to fake addresses inside the

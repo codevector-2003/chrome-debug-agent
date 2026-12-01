@@ -23,7 +23,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
+	"github.com/codevector-2003/chrome-debug-agent/internal/snapshot"
 )
 
 // A team's policy for production: guarded clicks like the default, plus

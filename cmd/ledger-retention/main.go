@@ -26,8 +26,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
+	"github.com/codevector-2003/chrome-debug-agent/internal/evidence"
+	"github.com/codevector-2003/chrome-debug-agent/internal/ledger"
 )
 
 func main() {

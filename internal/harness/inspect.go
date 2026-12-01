@@ -23,9 +23,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
+	"github.com/codevector-2003/chrome-debug-agent/internal/executor"
+	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
+	"github.com/codevector-2003/chrome-debug-agent/internal/snapshot"
 )
 
 // inspectScript is the only JavaScript the harness runs, and the model can

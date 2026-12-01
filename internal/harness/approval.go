@@ -27,14 +27,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/session"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/telemetry"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/tools"
+	"github.com/codevector-2003/chrome-debug-agent/internal/evidence"
+	"github.com/codevector-2003/chrome-debug-agent/internal/ledger"
+	"github.com/codevector-2003/chrome-debug-agent/internal/llm"
+	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
+	"github.com/codevector-2003/chrome-debug-agent/internal/session"
+	"github.com/codevector-2003/chrome-debug-agent/internal/snapshot"
+	"github.com/codevector-2003/chrome-debug-agent/internal/telemetry"
+	"github.com/codevector-2003/chrome-debug-agent/internal/tools"
 )
 
 // Errors returned when resolving an approval.

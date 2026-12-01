@@ -31,8 +31,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/bridge"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
+	"github.com/codevector-2003/chrome-debug-agent/internal/bridge"
+	"github.com/codevector-2003/chrome-debug-agent/internal/executor"
 )
 
 func main() {

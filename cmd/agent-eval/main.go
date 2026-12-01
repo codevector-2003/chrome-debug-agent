@@ -33,8 +33,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/eval"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
+	"github.com/codevector-2003/chrome-debug-agent/internal/eval"
+	"github.com/codevector-2003/chrome-debug-agent/internal/llm"
 )
 
 func main() {

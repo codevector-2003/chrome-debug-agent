@@ -20,7 +20,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
+	"github.com/codevector-2003/chrome-debug-agent/internal/snapshot"
 )
 
 // Risk is how much a click could change.

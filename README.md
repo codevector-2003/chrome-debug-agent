@@ -1,5 +1,8 @@
 # Governed Chrome Debug Agent
 
+> A governed browser-debugging agent for [WSO2 Agent Manager](https://github.com/wso2/agent-manager).
+> It started as a sample in that repository; this repository carries it on its own, with its history.
+
 An agent that opens web pages in a real Chrome, investigates why they are broken
 (console errors, failed or slow requests, layout, performance) and reports a
 diagnosis. It can click to reproduce a problem, but only through a Go harness that
@@ -48,7 +51,8 @@ on WSO2 Agent Manager with the Docker build type.
 Needs Go 1.26+, Node.js 20+ and Chrome.
 
 ```bash
-cd samples/chrome-debug-agent
+git clone https://github.com/codevector-2003/chrome-debug-agent.git
+cd chrome-debug-agent
 export OPENAI_API_KEY=sk-...                       # or LLM_PROVIDER_URL + LLM_PROVIDER_KEY
 export MCP_COMMAND="npx -y chrome-devtools-mcp@1.13.0"
 export ALLOWED_DOMAINS="example.com"               # "*" = any public host (dev only)
@@ -79,7 +83,7 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 ## Deploy on Agent Manager
 
 1. Create an agent with the **Docker** build type, `dockerfilePath: Dockerfile`, app
-   path `samples/chrome-debug-agent`.
+   path `/` (the repository root).
 2. Endpoint: type `HTTP`, port `8000`, base path `/`, schema `openapi.yaml`.
    Health check: HTTP `GET /health`.
 3. Attach an **LLM Service Provider** in every environment. It injects
@@ -142,7 +146,7 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 Agent Manager's automatic instrumentation is Python-only, so this agent creates its
 own OpenTelemetry spans ([`internal/telemetry`](internal/telemetry/telemetry.go)) and
 exports them over OTLP/HTTP to `AMP_OTEL_ENDPOINT` + `/v1/traces` with the
-`x-amp-api-key` header, like the [.NET sample](../dotnet-agent/AmpTelemetry.cs). The
+`x-amp-api-key` header, like the [.NET sample](https://github.com/wso2/agent-manager/blob/main/samples/dotnet-agent/AmpTelemetry.cs). The
 attributes are the ones the Agent Manager observer classifies spans by:
 
 ```
@@ -780,7 +784,7 @@ Set by Agent Manager (read-only): `LLM_PROVIDER_URL`, `LLM_PROVIDER_KEY`,
 
 The LLM provider is OpenAI-compatible: base URL `LLM_PROVIDER_URL`, key sent as an
 `API-Key` header, the standard `api_key` set to a placeholder (as in
-[the IT helpdesk agent](../it-helpdesk-agent/agent.py)). The provider must be attached
+[the IT helpdesk agent](https://github.com/wso2/agent-manager/blob/main/samples/it-helpdesk-agent/agent.py)). The provider must be attached
 in every environment, or promotion is blocked.
 
 ## Deployment on Agent Manager

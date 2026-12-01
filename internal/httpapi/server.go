@@ -27,11 +27,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/harness"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
-	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/session"
+	"github.com/codevector-2003/chrome-debug-agent/internal/evidence"
+	"github.com/codevector-2003/chrome-debug-agent/internal/harness"
+	"github.com/codevector-2003/chrome-debug-agent/internal/ledger"
+	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
+	"github.com/codevector-2003/chrome-debug-agent/internal/session"
 )
 
 // Server holds the HTTP handlers.
