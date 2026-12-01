@@ -40,6 +40,8 @@ type Server struct {
 	Ledger         *ledger.Ledger
 	Mode           policy.Mode
 	Version        string
+	Policy         string // short sha256 of the active policy file
+	PolicySource   string
 	RequireUser    bool
 	IdentityHeader string
 	Log            *slog.Logger
@@ -173,7 +175,8 @@ func (s *Server) approvalScreenshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": s.Version, "mode": string(s.Mode)})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": s.Version, "mode": string(s.Mode),
+		"policy": s.Policy, "policy_source": s.PolicySource})
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {

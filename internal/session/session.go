@@ -73,6 +73,8 @@ type Approval struct {
 	Reason   string
 	Intent   string
 	PageURL  string
+	Signals  []string // page checks that raised the risk
+	Visible  string   // the element's visible text, when it differs from its name
 
 	Screenshot    []byte // PNG of the page when approval was requested
 	ScreenshotSHA string

@@ -60,6 +60,7 @@ type Config struct {
 	LedgerPath     string
 	EvidenceDir    string
 	KillSwitchFile string
+	PolicyFile     string
 }
 
 // Load reads the configuration.
@@ -80,6 +81,7 @@ func Load() (Config, error) {
 		LedgerPath:     env("LEDGER_PATH", "./data/ledger.jsonl"),
 		EvidenceDir:    env("EVIDENCE_DIR", "./data/evidence"),
 		KillSwitchFile: env("KILL_SWITCH_FILE", ""),
+		PolicyFile:     env("POLICY_FILE", ""),
 	}
 
 	// Browser transport. In proxy mode the agent reaches chrome-devtools-mcp

@@ -77,7 +77,9 @@ type Record struct {
 	Decision   string    `json:"decision,omitempty"`
 	Approver   string    `json:"approver,omitempty"`
 	RuleID     string    `json:"rule_id,omitempty"`
+	Policy     string    `json:"policy,omitempty"`
 	Risk       string    `json:"risk,omitempty"`
+	Signals    []string  `json:"signals,omitempty"`
 	Result     string    `json:"result,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	Evidence   []string  `json:"evidence_sha256,omitempty"`

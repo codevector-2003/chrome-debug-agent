@@ -1,0 +1,66 @@
+# Default policy rules for the Chrome debug agent.
+#
+# How rules are evaluated:
+#   1. Hard-coded denials run first and cannot be changed here: private,
+#      loopback, link-local and metadata addresses, numeric-IP hosts, non-HTTP
+#      schemes, payment domains, credential fields, off-allowlist links,
+#      budgets, tools that are switched off, and stopped sessions.
+#   2. Every rule below is checked. The strictest matching decision wins
+#      (deny > ask > allow). Order only breaks ties: among equally strict
+#      matches, the first rule listed is the one recorded.
+#   3. If no rule matches, the action is denied.
+#
+# A rule matches when every field in "when" matches. A list matches if any of
+# its values does. Fields:
+#   mode          observe | ask | guarded | auto
+#   class         read | navigate | interact | dialog
+#   tool          curated tool names (click, navigate, take_snapshot, ...)
+#   risk          low | medium | high (interact actions)
+#   role          element role from the snapshot (button, link, ...)
+#   name_matches  regular expression on the element's accessible name
+#   target_host   host of the URL being opened or the link being clicked;
+#                 "example.com" also covers its subdomains
+#
+# Typing, scripts and file uploads cannot be allowed here: the harness never
+# offers those tools.
+version: 1
+rules:
+  - id: allow-read
+    decision: allow
+    reason: reading the page is allowed in every mode
+    when: { class: [read] }
+
+  - id: allow-navigate
+    decision: allow
+    reason: navigation to an allowed URL
+    when: { class: [navigate] }
+
+  - id: deny-interact-observe
+    decision: deny
+    reason: observe mode does not allow clicking
+    when: { mode: [observe], class: [interact, dialog] }
+
+  - id: ask-interact-ask-mode
+    decision: ask
+    reason: ask mode needs approval for every click
+    when: { mode: [ask], class: [interact, dialog] }
+
+  - id: allow-low-medium-guarded
+    decision: allow
+    reason: guarded mode allows low and medium risk clicks
+    when: { mode: [guarded, auto], class: [interact], risk: [low, medium] }
+
+  - id: allow-dialog-guarded
+    decision: allow
+    reason: guarded mode may accept or dismiss a dialog
+    when: { mode: [guarded, auto], class: [dialog] }
+
+  - id: ask-high-risk-guarded
+    decision: ask
+    reason: high-risk clicks need approval
+    when: { mode: [guarded], class: [interact], risk: [high] }
+
+  - id: allow-high-risk-auto
+    decision: allow
+    reason: auto mode allows high-risk clicks inside the allowlist
+    when: { mode: [auto], class: [interact], risk: [high] }

@@ -97,7 +97,11 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
-	engine := &policy.Engine{Allowed: cfg.AllowedDomains, Resolver: policy.DefaultResolver}
+	rules, err := policy.LoadRules(cfg.PolicyFile)
+	if err != nil {
+		return err // a bad policy file stops the agent instead of running with a wrong policy
+	}
+	engine := &policy.Engine{Allowed: cfg.AllowedDomains, Resolver: policy.DefaultResolver, Rules: rules}
 	model := &llm.Client{BaseURL: cfg.LLMBaseURL, Model: cfg.LLMModel,
 		ProviderKey: cfg.LLMProviderKey, BearerKey: cfg.LLMBearerKey}
 
@@ -128,6 +132,7 @@ func run(log *slog.Logger) error {
 		Addr: ":" + cfg.Port,
 		Handler: (&httpapi.Server{
 			Harness: h, Sessions: sessions, Ledger: led, Mode: cfg.Mode, Version: cfg.AgentVersion,
+			Policy: rules.SHA256[:12], PolicySource: rules.Source,
 			RequireUser: cfg.RequireUser, IdentityHeader: cfg.IdentityHeader, Log: log,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -140,7 +145,8 @@ func run(log *slog.Logger) error {
 	go func() { errc <- srv.ListenAndServe() }()
 	log.Info("agent listening", "port", cfg.Port, "mode", cfg.Mode, "tier", cfg.Tier,
 		"allowed_domains", cfg.AllowedDomains, "model", cfg.LLMModel, "llm_via_provider", cfg.LLMProviderKey != "",
-		"tracing", tracing, "trace_content", tcfg.TraceContent, "mcp_transport", cfg.MCPTransport)
+		"tracing", tracing, "trace_content", tcfg.TraceContent, "mcp_transport", cfg.MCPTransport,
+		"policy", rules.Source, "policy_sha256", rules.SHA256, "policy_rules", rules.Len())
 
 	select {
 	case err := <-errc:

@@ -274,6 +274,20 @@ func (a *Action) Decided(decision, ruleID, risk, element string) {
 	}
 }
 
+// Signals records page checks that raised the risk.
+func (a *Action) Signals(sig []string) {
+	if len(sig) > 0 {
+		a.span.SetAttributes(attribute.StringSlice("governance.signals", sig))
+	}
+}
+
+// Policy records which policy version made the decision.
+func (a *Action) Policy(version string) {
+	if version != "" {
+		a.span.SetAttributes(attribute.String("governance.policy", version))
+	}
+}
+
 // Status values for tool.status.
 const (
 	StatusSuccess  = "success"

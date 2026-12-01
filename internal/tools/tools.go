@@ -43,7 +43,8 @@ type Spec struct {
 	Changes bool
 	// Needs lists the chrome-devtools-mcp tools this tool depends on,
 	// including the ones the harness uses to govern it (take_snapshot for the
-	// re-check before clicking, list_pages for the post-navigation check). The
+	// re-check before clicking, evaluate_script for the target inspection,
+	// list_pages for the post-navigation check). The
 	// tool is only offered when all of them are available.
 	Needs []string
 }
@@ -74,10 +75,10 @@ var Specs = []Spec{
 		Properties:  map[string]any{"page_id": num("Tab id from list_pages.")}, Required: []string{"page_id"}},
 	{Name: "take_snapshot", Needs: []string{"take_snapshot"}, Class: policy.ClassRead,
 		Description: "Get the accessibility tree of the current page. Each element has a uid you can click. Take a new snapshot after the page changes."},
-	{Name: "click", Needs: []string{"click", "take_snapshot", "list_pages"}, Class: policy.ClassInteract, Changes: true,
+	{Name: "click", Needs: []string{"click", "take_snapshot", "list_pages", "evaluate_script"}, Class: policy.ClassInteract, Changes: true,
 		Description: "Click an element by its uid from the latest snapshot.",
 		Properties:  map[string]any{"uid": str("Element uid from the latest take_snapshot.")}, Required: []string{"uid"}},
-	{Name: "hover", Needs: []string{"hover", "take_snapshot", "list_pages"}, Class: policy.ClassInteract, Changes: true,
+	{Name: "hover", Needs: []string{"hover", "take_snapshot", "list_pages", "evaluate_script"}, Class: policy.ClassInteract, Changes: true,
 		Description: "Hover over an element by its uid from the latest snapshot.",
 		Properties:  map[string]any{"uid": str("Element uid from the latest take_snapshot.")}, Required: []string{"uid"}},
 	{Name: "handle_dialog", Needs: []string{"handle_dialog", "list_pages"}, Class: policy.ClassDialog, Changes: true,

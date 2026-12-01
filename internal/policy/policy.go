@@ -25,6 +25,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
 )
@@ -106,12 +107,14 @@ type Result struct {
 	Reason   string   `json:"reason"`
 	Risk     Risk     `json:"risk,omitempty"`
 	Host     string   `json:"host,omitempty"`
+	Policy   string   `json:"policy,omitempty"` // first 12 hex digits of the policy file's sha256
 }
 
 // Engine evaluates actions for one environment.
 type Engine struct {
 	Allowed  []string
 	Resolver Resolver
+	Rules    *Rules // nil uses the built-in rules
 }
 
 type rule struct {
@@ -121,66 +124,17 @@ type rule struct {
 	match    func(m Mode, a Action) bool
 }
 
-func isInteract(a Action) bool { return a.Class == ClassInteract }
+var (
+	defaultOnce sync.Once
+	defaultSet  *Rules
+)
 
-func riskIs(rs ...Risk) func(Mode, Action) bool {
-	return func(_ Mode, a Action) bool {
-		if !isInteract(a) {
-			return false
-		}
-		for _, r := range rs {
-			if a.Risk == r {
-				return true
-			}
-		}
-		return false
+func (e *Engine) ruleSet() *Rules {
+	if e.Rules != nil {
+		return e.Rules
 	}
-}
-
-func and(fs ...func(Mode, Action) bool) func(Mode, Action) bool {
-	return func(m Mode, a Action) bool {
-		for _, f := range fs {
-			if !f(m, a) {
-				return false
-			}
-		}
-		return true
-	}
-}
-
-func modeIn(ms ...Mode) func(Mode, Action) bool {
-	return func(m Mode, _ Action) bool {
-		for _, x := range ms {
-			if m == x {
-				return true
-			}
-		}
-		return false
-	}
-}
-
-// rules implement the permission-mode table in the README. Order does not
-// matter: the strictest matching decision wins.
-var rules = []rule{
-	{"allow-read", Allow, "reading the page is allowed in every mode",
-		func(_ Mode, a Action) bool { return a.Class == ClassRead }},
-	{"allow-navigate", Allow, "navigation to an allowed URL",
-		func(_ Mode, a Action) bool { return a.Class == ClassNavigate }},
-
-	{"deny-interact-observe", Deny, "observe mode does not allow clicking",
-		and(modeIn(ModeObserve), func(_ Mode, a Action) bool { return a.Class == ClassInteract || a.Class == ClassDialog })},
-
-	{"ask-interact-ask-mode", Ask, "ask mode needs approval for every click",
-		and(modeIn(ModeAsk), func(_ Mode, a Action) bool { return a.Class == ClassInteract || a.Class == ClassDialog })},
-
-	{"allow-low-medium-guarded", Allow, "guarded mode allows low and medium risk clicks",
-		and(modeIn(ModeGuarded, ModeAuto), riskIs(RiskLow, RiskMedium))},
-	{"allow-dialog-guarded", Allow, "guarded mode may accept or dismiss a dialog",
-		and(modeIn(ModeGuarded, ModeAuto), func(_ Mode, a Action) bool { return a.Class == ClassDialog })},
-	{"ask-high-risk-guarded", Ask, "high-risk clicks need approval",
-		and(modeIn(ModeGuarded), riskIs(RiskHigh))},
-	{"allow-high-risk-auto", Allow, "auto mode allows high-risk clicks inside the allowlist",
-		and(modeIn(ModeAuto), riskIs(RiskHigh))},
+	defaultOnce.Do(func() { defaultSet = DefaultRules() })
+	return defaultSet
 }
 
 // Decide evaluates a.
@@ -227,9 +181,10 @@ func (e *Engine) Decide(ctx context.Context, mode Mode, a Action, b Budgets) Res
 		}
 	}
 
+	rs := e.ruleSet()
 	best := Result{Decision: Deny, RuleID: "default-deny", Reason: "no rule allows this action"}
 	matched := false
-	for _, r := range rules {
+	for _, r := range rs.list {
 		if !r.match(mode, a) {
 			continue
 		}
@@ -240,5 +195,6 @@ func (e *Engine) Decide(ctx context.Context, mode Mode, a Action, b Budgets) Res
 	}
 	best.Risk = a.Risk
 	best.Host = host
+	best.Policy = rs.SHA256[:12]
 	return best
 }

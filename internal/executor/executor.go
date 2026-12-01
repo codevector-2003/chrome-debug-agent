@@ -58,8 +58,10 @@ type Options struct {
 // privacy controls:
 //   - --no-usage-statistics / --no-performance-crux: by default the server
 //     sends usage data and trace URLs to Google.
-//   - --no-javascript-evaluation: removes evaluate_script and set_logpoints at
-//     the source, below the harness's own denial.
+//   - JavaScript evaluation stays on so the harness can inspect click targets
+//     (covered, hidden, text vs name). The model can never run JavaScript:
+//     evaluate_script and set_logpoints are not in its tool set and are denied
+//     as unknown tools, and the harness runs one fixed script.
 //   - --no-file-navigations: refuses file: URLs, below the harness's check.
 //   - --redactNetworkHeaders: strips sensitive headers from network output.
 //   - --isolated: a temporary profile, deleted when the browser closes.
@@ -74,7 +76,6 @@ func (o Options) Flags() []string {
 		"--isolated",
 		"--no-usage-statistics",
 		"--no-performance-crux",
-		"--no-javascript-evaluation",
 		"--no-file-navigations",
 		"--redactNetworkHeaders",
 		"--viewport=1280x800",

@@ -308,8 +308,36 @@ func (h *Harness) govern(ctx context.Context, s *session.Session, tc llm.ToolCal
 		a.Risk = policy.RiskMedium
 	}
 
+	// Inspect a click target on the page itself: the snapshot shows what the
+	// page claims, the page shows what a click would really hit.
+	var signals []string
+	var visible string
+	var preDeny *policy.Result
+	if name == "click" && el != nil && s.Enabled["click"] {
+		if b := s.Browser(); b != nil {
+			in, err := h.inspect(ctx, b, s.PageID, el.UID)
+			switch {
+			case err != nil:
+				signals = []string{"inspection_failed"}
+				a.Risk = policy.RiskHigh
+			default:
+				if rule, reason := in.blocked(); rule != "" {
+					preDeny = &policy.Result{Decision: policy.Deny, RuleID: rule, Reason: reason, Risk: policy.RiskHigh}
+				}
+				var raised policy.Risk
+				signals, raised = in.signals(*el)
+				if rank(raised) > rank(a.Risk) {
+					a.Risk = raised
+				}
+				if textMismatch(in.Text, el.Name) {
+					visible = in.Text
+				}
+			}
+		}
+	}
+
 	base := ledger.Record{SessionID: s.ID, ActionID: actionID, User: s.User, AgentID: h.cfg.AgentID,
-		Env: h.cfg.Env, Mode: string(s.Mode), Tool: name, Intent: ledger.Label(intent)}
+		Env: h.cfg.Env, Mode: string(s.Mode), Tool: name, Intent: ledger.Label(intent), Signals: signals}
 	if el != nil {
 		base.Element = ledger.Label(describe(*el))
 	}
@@ -339,6 +367,8 @@ func (h *Harness) govern(ctx context.Context, s *session.Session, tc llm.ToolCal
 			Reason: "this tool is switched off for this agent (or a tool it depends on is)"}
 	case intent == "":
 		res = policy.Result{Decision: policy.Deny, RuleID: "hard-missing-intent", Reason: "every action needs an intent"}
+	case preDeny != nil:
+		res = *preDeny
 	default:
 		res = h.engine.Decide(ctx, s.Mode, a, policy.Budgets{
 			ClicksExceeded:   name == "click" && s.Clicks >= h.cfg.MaxClicks,
@@ -347,12 +377,14 @@ func (h *Harness) govern(ctx context.Context, s *session.Session, tc llm.ToolCal
 	}
 
 	rec = base
-	rec.Phase, rec.Decision, rec.RuleID, rec.Risk = ledger.Decided, string(res.Decision), res.RuleID, string(res.Risk)
+	rec.Phase, rec.Decision, rec.RuleID, rec.Risk, rec.Policy = ledger.Decided, string(res.Decision), res.RuleID, string(res.Risk), res.Policy
 	if _, err := h.ledger.Append(rec); err != nil {
 		h.log.Error("ledger unavailable", "err", err)
 		return telemetry.StatusError, "NOT RUN: the audit ledger is unavailable, so no actions can run. Tell the user.", err
 	}
 	span.Decided(string(res.Decision), res.RuleID, string(res.Risk), base.Element)
+	span.Policy(res.Policy)
+	span.Signals(signals)
 	h.log.Info("action decided", "session", s.ID, "action", actionID, "tool", name,
 		"decision", res.Decision, "rule", res.RuleID, "risk", res.Risk)
 
@@ -360,7 +392,7 @@ func (h *Harness) govern(ctx context.Context, s *session.Session, tc llm.ToolCal
 	case policy.Deny:
 		return telemetry.StatusDenied, fmt.Sprintf("DENIED by policy (rule %s): %s. Do not retry this action.", res.RuleID, res.Reason), nil
 	case policy.Ask:
-		ap, err := h.requestApproval(ctx, s, base, name, args, el, res, intent)
+		ap, err := h.requestApproval(ctx, s, base, name, args, el, res, intent, visible)
 		if err != nil {
 			h.complete(base, "NOT_RUN_APPROVAL_FAILED", err.Error(), nil, 0)
 			return telemetry.StatusError, "NOT RUN: this action needs approval, but the request could not be created: " + err.Error(), err
@@ -431,6 +463,17 @@ func (h *Harness) run(ctx context.Context, s *session.Session, actionID, name st
 		cur, ok := snap.Relocate(*el)
 		if !ok {
 			return "", nil, errors.New("ELEMENT_CHANGED: the element is gone or now points at a different control; take a new snapshot")
+		}
+		// Hit test again just before acting: an overlay may have appeared
+		// since the decision (or while a person was approving).
+		if name == "click" {
+			in, err := h.inspect(ctx, b, s.PageID, cur.UID)
+			if err != nil {
+				return "", nil, fmt.Errorf("TARGET_CHECK_FAILED: could not inspect the element before clicking: %w", err)
+			}
+			if rule, reason := in.blocked(); rule != "" {
+				return "", nil, fmt.Errorf("TARGET_CHANGED (%s): %s; the click was not made", rule, reason)
+			}
 		}
 		mcpArgs = map[string]any{"pageId": s.PageID, "uid": cur.UID}
 	case "navigate":

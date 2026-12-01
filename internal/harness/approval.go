@@ -48,7 +48,7 @@ var (
 // what the person needs to decide (the page, a screenshot, the facts the
 // harness checked) and records APPROVAL_REQUESTED.
 func (h *Harness) requestApproval(ctx context.Context, s *session.Session, base ledger.Record, name string,
-	args map[string]any, el *snapshot.Element, res policy.Result, intent string) (*session.Approval, error) {
+	args map[string]any, el *snapshot.Element, res policy.Result, intent, visible string) (*session.Approval, error) {
 	b, err := h.browser(ctx, s)
 	if err != nil {
 		return nil, err
@@ -57,6 +57,7 @@ func (h *Harness) requestApproval(ctx context.Context, s *session.Session, base 
 	ap := &session.Approval{
 		ActionID: base.ActionID, Code: approvalCode(), Tool: name, Args: args, Element: el,
 		Risk: string(res.Risk), RuleID: res.RuleID, Reason: res.Reason, Intent: intent,
+		Signals: base.Signals, Visible: visible,
 		CreatedAt: now, ExpiresAt: now.Add(h.cfg.ApprovalTTL),
 	}
 	if r, err := b.Call(ctx, "list_pages", nil); err == nil {
@@ -99,6 +100,9 @@ func ApprovalCard(ap *session.Approval) string {
 	fmt.Fprintf(&b, "Action: %s\n", ap.Tool)
 	if ap.Element != nil {
 		fmt.Fprintf(&b, "Element: %s\n", describe(*ap.Element))
+		if ap.Visible != "" {
+			fmt.Fprintf(&b, "Visible text differs: %q\n", ap.Visible)
+		}
 		if ap.Element.URL != "" {
 			fmt.Fprintf(&b, "Leads to: %s\n", ap.Element.URL)
 		}
@@ -108,6 +112,9 @@ func ApprovalCard(ap *session.Approval) string {
 	}
 	if ap.Risk != "" {
 		fmt.Fprintf(&b, "Risk: %s\n", ap.Risk)
+	}
+	if len(ap.Signals) > 0 {
+		fmt.Fprintf(&b, "Page checks: %s\n", strings.Join(ap.Signals, ", "))
 	}
 	fmt.Fprintf(&b, "Why approval is needed: %s (rule %s)\n", ap.Reason, ap.RuleID)
 	fmt.Fprintf(&b, "The agent says: %q\n\n", ap.Intent)

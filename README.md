@@ -100,8 +100,9 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 | Agent Manager contract (`/chat`, `/health`, port 8000, OpenAPI schema, Dockerfile) | Built |
 | LLM via Agent Manager provider (`API-Key` header) or direct OpenAI-compatible | Built |
 | Curated tool set with required `intent`; typing, scripts and file writes not exposed | Built |
-| chrome-devtools-mcp hardening flags (no telemetry, no CrUX, no JS evaluation, no file URLs) | Built |
-| Policy engine: modes, strictest-wins, default deny, hard-coded denials | Built (rules in Go; YAML loader is next) |
+| chrome-devtools-mcp hardening flags (no telemetry, no CrUX, no file URLs, redacted headers) | Built |
+| Policy engine: modes, strictest-wins, default deny, hard-coded denials | Built |
+| Policy as a YAML file (`POLICY_FILE`), validated at startup, version recorded with every decision | Built |
 | URL checks: scheme, allowlist, private/metadata/numeric IPs, DNS answers, payment domains | Built |
 | Risk classifier and click re-check by role, name and URL | Built |
 | Post-navigation check (resets the tab if a redirect leaves the allowlist) | Built |
@@ -111,7 +112,7 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 | Global kill switch | Built as `KILL_SWITCH_FILE` (Postgres flag in step 3) |
 | Proxy mode: browser behind an Agent Manager MCP proxy, tools switched on and off in the console; `mcp-bridge` service | Built ([Proxy mode](#proxy-mode-tools-switched-on-and-off-in-agent-manager)) |
 | OpenTelemetry traces to Agent Manager: turn, model-call and tool spans with governance attributes and `action_id` | Built ([Tracing](#tracing)) |
-| YAML policy file, visible-text vs accessible-name check, hit test over CDP | Step 2 |
+| Click-target inspection: hit test for overlays, hidden and transparent targets, visible text vs accessible name, form submission | Built ([Governing clicks](#governing-clicks)) |
 | Postgres ledger with INSERT-only role and anchoring, object store | Step 3 |
 | Approvals: pause on `ask`, approve or deny in chat or by API, re-check on resume, expiry | Built ([Human approval](#human-approval)) |
 | Egress proxy deployment and NetworkPolicy | Step 5 |
@@ -182,8 +183,10 @@ tools **intersected with** the tools the proxy offers:
 
 - When the agent's browser connection starts, it reads the proxy's tool list. A
   curated tool is offered only if every chrome-devtools-mcp tool it needs is there,
-  including the ones the harness uses to govern it: switching off `take_snapshot`
-  also removes `click` and `hover`, because clicks cannot be re-checked without it.
+  including the ones the harness uses to govern it: switching off `take_snapshot` or
+  `evaluate_script` also removes `click` and `hover`, because clicks cannot be
+  re-checked or inspected without them. Keep `evaluate_script` switched on in the
+  console; the model is never offered it.
 - A call to a tool that is not offered is denied (`deny-tool-disabled`) and traced.
 - The console can only take tools away. Switching on `type_text` or
   `evaluate_script` does not let the agent type or run scripts: the harness never
@@ -370,33 +373,36 @@ sites, never `*`.
 
 ## Policy engine
 
-Policy is data, so it can be reviewed and differ per environment. Start with a YAML
-rule list; OPA/Rego or Cedar can replace it later.
+Policy is data, so it can be reviewed and differ per environment. The rules live in a
+YAML file: the built-in default is [`default_rules.yaml`](internal/policy/default_rules.yaml)
+(copy it from [`policy/rules.example.yaml`](policy/rules.example.yaml)), and
+`POLICY_FILE` points at your own. The file is validated at startup: unknown fields or
+values, duplicate ids, empty matches and bad regular expressions stop the agent, so a
+typo cannot silently widen the policy. Every decision records the first 12 hex digits
+of the file's sha256 (`policy` in the ledger, `governance.policy` on the span), and
+`/health` shows which policy is active.
+
+Match fields: `mode`, `class`, `tool`, `risk`, `role`, `name_matches` (regular
+expression on the accessible name) and `target_host` (the URL being opened or the link
+being clicked; `example.com` covers its subdomains). A policy file cannot weaken the
+hard-coded denials, which run first, and cannot allow typing or scripts, which the
+harness never offers.
 
 **Evaluation order:** hard-coded denials first, then every YAML rule is evaluated and
 the strictest result wins: **deny > ask > allow**. If no rule matches, the result is
-`deny`. Rule order in the file does not matter.
+`deny`. Rule order only breaks ties between equally strict matches.
 
 ```yaml
-- id: deny-typing
-  match: { tool: [fill, fill_form, evaluate_script, upload_file, drag] }
-  decision: deny
-
-- id: deny-offsite-click
-  match: { tool: click, target_domain_not_in: $ALLOWED_DOMAINS }
-  decision: deny
-
-- id: ask-high-risk
-  match: { tool: click, risk: high }
-  decision: ask
-
-- id: allow-low-click-guarded
-  match: { tool: click, risk: low, mode: [guarded, auto] }
-  decision: allow
-
-- id: deny-over-budget
-  match: { budget.clicks_exceeded: true }
-  decision: deny
+version: 1
+rules:
+  - id: ask-admin-site
+    decision: ask
+    reason: every click on the admin site needs approval
+    when: { class: [interact], target_host: [admin.example.com] }
+  - id: deny-billing-buttons
+    decision: deny
+    reason: never touch billing controls
+    when: { role: [button], name_matches: "(?i)billing|invoice" }
 ```
 
 Input: `{mode, tool, args, element, risk, url, target_domain, session, user, env,
@@ -423,10 +429,29 @@ element and a stated reason.
    gone or changed, cancel and record `ELEMENT_CHANGED`. (Confirmed in the spike:
    `uid`s are stable between snapshots of the same page, and re-finding by role,
    name and URL handles re-renders.)
-4. **Check what is really under the click.** Through its privileged CDP channel (not a
-   model tool), the harness hit-tests the click point and confirms the topmost element
-   is the approved one. This catches transparent overlays and elements swapped after
-   the re-check.
+4. **Check what is really under the click.** The harness runs one fixed script on the
+   target (see below) before deciding, and again just before clicking, including after
+   an approval. It scrolls the element into view as a click would, then checks:
+   - **Denied outright:** a click at the element's centre would hit another element
+     (`hard-click-target-covered`, naming the element on top), the element is hidden
+     (`hard-click-target-hidden`), or it is nearly transparent
+     (`hard-click-target-transparent`).
+   - **Raised to high risk:** the visible text differs from the accessible name
+     (`text_mismatch`, the "Delete" button labelled "Next"), the visible text itself
+     is high risk, the element submits a form, or the form posts data. If the
+     inspection fails, the click is treated as high risk.
+
+   The signals are recorded in the ledger (`signals`) and on the span
+   (`governance.signals`), and the approval card shows them, with the visible text
+   when it differs from the name.
+
+   **How the script runs.** chrome-devtools-mcp keeps JavaScript evaluation on, but
+   only the harness uses it: `evaluate_script` is not in the model's tool set and a
+   model call to it is denied as an unknown tool. The script is a constant in
+   [`inspect.go`](internal/harness/inspect.go) and receives the element by `uid` as a
+   function argument, so neither page nor model text is ever spliced into code.
+   `click` and `hover` depend on `evaluate_script`: if it is switched off at an MCP
+   proxy, clicking is switched off with it rather than skipping the checks.
 5. **Require a reason.** The tool schema makes the model supply an `intent`. It is
    recorded and shown to the approver, labelled as the model's words.
 
@@ -616,6 +641,7 @@ combination.
 | `MAX_WALL_TIME` | `120s` | same | Per chat turn |
 | `MAX_CLICKS` / `MAX_HIGH_RISK_ACTIONS` | `10` / `3` | same | Per session |
 | `APPROVAL_TTL` | `5m` | same | How long a pending approval waits; must be shorter than `SESSION_IDLE_TIMEOUT` |
+| `POLICY_FILE` | built-in rules | your reviewed file | YAML policy rules; see [Policy engine](#policy-engine) |
 | `MAX_SESSIONS` | `3` | same | Per pod |
 | `SESSION_IDLE_TIMEOUT` | `10m` | same | Closes idle sessions and their Chrome |
 | `MAX_TOOL_OUTPUT_CHARS` | `8000` | same | Trims snapshots and logs sent to the model |
@@ -631,8 +657,7 @@ combination.
 | `KILL_SWITCH_FILE` | — | e.g. a ConfigMap file | If the file exists, every action is denied |
 | `AGENT_VERSION` | `dev` | release | Echoed in `/health` and chat responses |
 
-Planned: `POLICY_FILE` (step 2), `LEDGER_DATABASE_URL` and `EVIDENCE_BUCKET`
-(step 3).
+Planned: `LEDGER_DATABASE_URL` and `EVIDENCE_BUCKET` (step 3).
 
 Tracing (set by Agent Manager): `AMP_OTEL_ENDPOINT` and `AMP_AGENT_API_KEY` turn
 tracing on; without them it is off. `AMP_TRACE_CONTENT=false` keeps prompts, replies
