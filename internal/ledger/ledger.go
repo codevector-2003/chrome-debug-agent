@@ -88,7 +88,78 @@ type Record struct {
 	Hash       string    `json:"hash"`
 }
 
-// Ledger appends records to a file.
+// Store keeps ledger records. Append must not return until the record is
+// durable; the caller does not run an action whose record failed.
+type Store interface {
+	Append(r Record) (Record, error)
+	Session(sessionID string) ([]Record, error)
+	Close() error
+}
+
+// sign hashes r and returns it with its hash and the exact line to store.
+// The hash covers the line's bytes with the hash value blank.
+func sign(r Record) (Record, []byte, error) {
+	r.Hash = ""
+	unsigned, err := json.Marshal(r)
+	if err != nil {
+		return r, nil, err
+	}
+	sum := sha256.Sum256(unsigned)
+	r.Hash = hex.EncodeToString(sum[:])
+	return r, bytes.Replace(unsigned, []byte(`"hash":""`), []byte(`"hash":"`+r.Hash+`"`), 1), nil
+}
+
+// recovery works out the records to append after a restart: actions that
+// were allowed (or approved) with no COMPLETED record get OUTCOME_UNKNOWN,
+// and approvals still waiting for a decision get EXPIRED, because pending
+// approvals and their browsers live in memory.
+func recovery(recs []Record) []Record {
+	open := map[string]Record{}    // allowed or approved, not completed
+	waiting := map[string]Record{} // approval requested, not decided
+	var order []string
+	for _, r := range recs {
+		if r.ActionID == "" {
+			continue
+		}
+		switch r.Phase {
+		case Decided:
+			if r.Decision == "allow" {
+				open[r.ActionID] = r
+				order = append(order, r.ActionID)
+			}
+		case ApprovalRequested:
+			waiting[r.ActionID] = r
+			order = append(order, r.ActionID)
+		case Approved:
+			delete(waiting, r.ActionID)
+			open[r.ActionID] = r
+		case Rejected, Expired, Superseded:
+			delete(waiting, r.ActionID)
+		case Completed, OutcomeUnknown:
+			delete(open, r.ActionID)
+			delete(waiting, r.ActionID)
+		}
+	}
+	var out []Record
+	done := map[string]bool{}
+	for _, id := range order {
+		if done[id] {
+			continue
+		}
+		done[id] = true
+		if r, ok := open[id]; ok {
+			out = append(out, Record{SessionID: r.SessionID, ActionID: id, Phase: OutcomeUnknown,
+				Tool: r.Tool, Error: "the agent stopped before recording the result"})
+		} else if r, ok := waiting[id]; ok {
+			out = append(out, Record{SessionID: r.SessionID, ActionID: id, Phase: Expired,
+				Tool: r.Tool, Error: "the agent restarted before the user decided"})
+		}
+	}
+	return out
+}
+
+// Ledger is the file Store: one JSON line per record. Use it for local
+// development; production uses Postgres.
 type Ledger struct {
 	mu    sync.Mutex
 	path  string
@@ -98,47 +169,20 @@ type Ledger struct {
 	now   func() time.Time
 }
 
-// Open opens (or creates) the ledger file. Actions that were allowed (or
-// approved) but have no COMPLETED record (the process stopped mid-action) get
-// an OUTCOME_UNKNOWN record. Approvals still waiting for a decision get an
-// EXPIRED record: pending approvals live in memory and do not survive a
-// restart.
+// Open opens (or creates) the ledger file and appends recovery records.
 func Open(path string) (*Ledger, error) {
 	l := &Ledger{path: path, heads: map[string]string{}, now: time.Now}
-	open := map[string]Record{}    // action_id -> allowed or approved, not completed
-	waiting := map[string]Record{} // action_id -> approval requested, not decided
-	if f, err := os.Open(path); err == nil {
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
-		for sc.Scan() {
-			var r Record
-			if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
-				f.Close()
-				return nil, fmt.Errorf("ledger %s: corrupt line after seq %d: %w", path, l.seq, err)
-			}
-			l.seq = r.Seq
-			l.heads[r.SessionID] = r.Hash
-			switch r.Phase {
-			case Decided:
-				if r.Decision == "allow" {
-					open[r.ActionID] = r
-				}
-			case ApprovalRequested:
-				waiting[r.ActionID] = r
-			case Approved:
-				delete(waiting, r.ActionID)
-				open[r.ActionID] = r
-			case Rejected, Expired, Superseded:
-				delete(waiting, r.ActionID)
-			case Completed, OutcomeUnknown:
-				delete(open, r.ActionID)
-				delete(waiting, r.ActionID)
-			}
-		}
-		f.Close()
-		if err := sc.Err(); err != nil {
+	var recs []Record
+	if _, err := os.Stat(path); err == nil {
+		all, err := readAll(path)
+		if err != nil {
 			return nil, fmt.Errorf("ledger %s: %w", path, err)
 		}
+		for _, r := range all {
+			l.seq = r.Seq
+			l.heads[r.SessionID] = r.Hash
+		}
+		recs = all
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -147,46 +191,32 @@ func Open(path string) (*Ledger, error) {
 		return nil, err
 	}
 	l.f = f
-	for _, r := range open {
-		if _, err := l.Append(Record{SessionID: r.SessionID, ActionID: r.ActionID, Phase: OutcomeUnknown,
-			Tool: r.Tool, Error: "the agent stopped before recording the result"}); err != nil {
-			return nil, err
-		}
-	}
-	for _, r := range waiting {
-		if _, err := l.Append(Record{SessionID: r.SessionID, ActionID: r.ActionID, Phase: Expired,
-			Tool: r.Tool, Error: "the agent restarted before the user decided"}); err != nil {
+	for _, r := range recovery(recs) {
+		if _, err := l.Append(r); err != nil {
 			return nil, err
 		}
 	}
 	return l, nil
 }
 
-// Append chains r to its session, writes it and syncs the file. The caller
-// must not run the action if Append returns an error.
+// Append chains r to its session, writes it and syncs the file.
 func (l *Ledger) Append(r Record) (Record, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.seq++
-	r.Seq = l.seq
+	r.Seq = l.seq + 1
 	r.Time = l.now().UTC()
 	r.PrevHash = l.heads[r.SessionID]
-	r.Hash = ""
-	unsigned, err := json.Marshal(r)
+	r, line, err := sign(r)
 	if err != nil {
-		l.seq--
 		return r, err
 	}
-	sum := sha256.Sum256(unsigned)
-	r.Hash = hex.EncodeToString(sum[:])
-	b := bytes.Replace(unsigned, []byte(`"hash":""`), []byte(`"hash":"`+r.Hash+`"`), 1)
-	if _, err := l.f.Write(append(b, '\n')); err != nil {
-		l.seq--
+	if _, err := l.f.Write(append(line, '\n')); err != nil {
 		return r, fmt.Errorf("ledger write: %w", err)
 	}
 	if err := l.f.Sync(); err != nil {
 		return r, fmt.Errorf("ledger sync: %w", err)
 	}
+	l.seq = r.Seq
 	l.heads[r.SessionID] = r.Hash
 	return r, nil
 }

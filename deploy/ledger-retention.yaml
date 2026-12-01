@@ -1,0 +1,36 @@
+# Removes ledger sessions older than the retention period (90 days by
+# default), leaving a checkpoint per session. Uses a ledger_retention login,
+# never the agent's credentials.
+#
+#   kubectl create secret generic chrome-agent-ledger-retention \
+#     --from-literal=url='postgres://chrome_agent_retention:<password>@<host>:5432/<db>?sslmode=require'
+#   kubectl apply -f deploy/ledger-retention.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: chrome-agent-ledger-retention
+spec:
+  schedule: "30 3 * * *" # daily
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10014
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: retention
+              image: chrome-debug-agent:dev # replace with your registry image
+              command: ["/usr/local/bin/ledger-retention"]
+              env:
+                - { name: LEDGER_RETENTION, value: "2160h" }
+                - name: RETENTION_DATABASE_URL
+                  valueFrom:
+                    secretKeyRef: { name: chrome-agent-ledger-retention, key: url }
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: { drop: ["ALL"] }

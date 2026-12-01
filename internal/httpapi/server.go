@@ -37,7 +37,7 @@ import (
 type Server struct {
 	Harness        *harness.Harness
 	Sessions       *session.Manager
-	Ledger         *ledger.Ledger
+	Ledger         ledger.Store
 	Mode           policy.Mode
 	Version        string
 	Policy         string // short sha256 of the active policy file

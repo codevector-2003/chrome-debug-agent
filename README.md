@@ -113,7 +113,8 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 | Proxy mode: browser behind an Agent Manager MCP proxy, tools switched on and off in the console; `mcp-bridge` service | Built ([Proxy mode](#proxy-mode-tools-switched-on-and-off-in-agent-manager)) |
 | OpenTelemetry traces to Agent Manager: turn, model-call and tool spans with governance attributes and `action_id` | Built ([Tracing](#tracing)) |
 | Click-target inspection: hit test for overlays, hidden and transparent targets, visible text vs accessible name, form submission | Built ([Governing clicks](#governing-clicks)) |
-| Postgres ledger with INSERT-only role and anchoring, object store | Step 3 |
+| Postgres ledger: insert-only role, triggers against change, per-session chains, anchors, retention with checkpoints | Built ([Postgres ledger](#postgres-ledger)) |
+| Evidence object store with a 7-day lifecycle | Not built (evidence stays on the pod volume) |
 | Approvals: pause on `ask`, approve or deny in chat or by API, re-check on resume, expiry | Built ([Human approval](#human-approval)) |
 | Egress proxy deployment and NetworkPolicy | Step 5 |
 | LangGraphGo in `graph/` | Deferred: the harness owns the loop; add only if it earns its place |
@@ -521,20 +522,49 @@ Two separate records, linked by `action_id`:
 If step 1 or 2 fails to write, step 4 never runs. On startup, any action with
 `DECIDED` but no `COMPLETED` is marked `OUTCOME_UNKNOWN`.
 
+### Postgres ledger
+
+Production keeps the ledger in Postgres (`LEDGER_DATABASE_URL`); the agent refuses to
+start in production without it. Set it up once:
+
+```bash
+psql "$ADMIN_DATABASE_URL" -f migrations/001_ledger.sql
+psql "$ADMIN_DATABASE_URL" -c "CREATE ROLE chrome_agent LOGIN PASSWORD '...' IN ROLE ledger_writer"
+psql "$ADMIN_DATABASE_URL" -c "CREATE ROLE chrome_agent_retention LOGIN PASSWORD '...' IN ROLE ledger_retention"
+```
+
+| Protection | How |
+|---|---|
+| Records cannot change | Each record is stored as the exact signed line (`TEXT`), chained per session. The agent's role has only `INSERT` and `SELECT`. Triggers refuse `UPDATE`, and refuse `DELETE`/`TRUNCATE` to everyone but direct members of `ledger_retention`, including the table owner and superusers. |
+| No forked chains | A unique `(session_id, prev_hash)` index: a second writer's record is refused (`ErrChainConflict`), never silently forked. |
+| Rewrites are caught | Every `ANCHOR_INTERVAL` and whenever a session ends, the agent copies changed chain heads to `ledger_anchors`, which nobody can change. A rebuilt chain no longer contains the anchored hashes, and `ledger-verify` reports it. Put anchors in a separate database (`ANCHOR_DATABASE_URL`) for stronger separation. |
+| Retention keeps verification working | `ledger-retention` (daily [CronJob](deploy/ledger-retention.yaml), `ledger_retention` login) removes whole sessions older than 90 days and writes a checkpoint for each; verification skips anchors that point at removed sessions. |
+| Restart recovery | On start-up the agent scans the last day for unfinished actions and appends `OUTCOME_UNKNOWN` or `EXPIRED`, as with the file ledger. |
+
+```bash
+ledger-verify "$LEDGER_DATABASE_URL"   # chains, line hashes and anchors
+```
+
+A superuser can still disable triggers. Keep superuser credentials away from the
+agent, and anchor to a database the agent's administrators cannot write.
+
+Pending approvals are not stored in Postgres: their browser lives in memory, so after
+a restart the action could not run anyway, and it is correctly marked `EXPIRED`.
+
 ### Tamper evidence
 
 - **Per-session hash chains.** Each row stores `prev_hash` within its session, so
   concurrent sessions do not contend on one global chain.
 - **INSERT-only database role.** The harness's Postgres user has `INSERT` and `SELECT`
-  on the ledger table, no `UPDATE`, `DELETE` or `TRUNCATE`. Retention runs under a
-  separate role.
+  on the ledger table, no `UPDATE`, `DELETE` or `TRUNCATE`; triggers back this up even
+  against the table owner. Retention runs under a separate role.
 - **External anchor.** Every N minutes, and when a session ends, the harness writes the
   latest chain heads to a store the agent cannot modify (a separate database or bucket
   with write-once retention). Without this, anything that can insert rows could
   rebuild the chain.
-- **Retention keeps the chain verifiable.** Before deleting rows older than 90 days,
-  the retention job writes a checkpoint row holding the last hash of the deleted
-  segment, so the remaining chain still verifies.
+- **Retention keeps the chain verifiable.** Retention removes whole sessions older than
+  90 days and writes a checkpoint holding each one's last hash, so the remaining chains
+  and the anchors still verify.
 - A `verify` command walks each chain and compares it with the anchors.
 
 ### What the ledger stores
@@ -652,12 +682,14 @@ combination.
 | `MCP_COMMAND` | `chrome-devtools-mcp` | same | Local mode. Set to `npx -y chrome-devtools-mcp@1.13.0` when running from source |
 | `CHROME_PATH` / `CHROME_EXTRA_ARGS` | set in the image | same | Chromium binary and container flags |
 | `EGRESS_PROXY_URL` | — | required once step 5 lands | Passed to Chrome as `--proxy-server` |
-| `LEDGER_PATH` | `./data/ledger.jsonl` | on a persistent volume | Replaced by `LEDGER_DATABASE_URL` in step 3 |
+| `LEDGER_DATABASE_URL` | — (file ledger) | required | Postgres, a `ledger_writer` login; see [Postgres ledger](#postgres-ledger) |
+| `ANCHOR_DATABASE_URL` / `ANCHOR_INTERVAL` | same database / `5m` | a separate database is stronger | Where chain heads are anchored, and how often |
+| `LEDGER_PATH` | `./data/ledger.jsonl` | unused | File ledger for local development |
 | `EVIDENCE_DIR` | `./data/evidence` | on a volume | Replaced by `EVIDENCE_BUCKET` in step 3 |
 | `KILL_SWITCH_FILE` | — | e.g. a ConfigMap file | If the file exists, every action is denied |
 | `AGENT_VERSION` | `dev` | release | Echoed in `/health` and chat responses |
 
-Planned: `LEDGER_DATABASE_URL` and `EVIDENCE_BUCKET` (step 3).
+Planned: `EVIDENCE_BUCKET` (object store for evidence).
 
 Tracing (set by Agent Manager): `AMP_OTEL_ENDPOINT` and `AMP_AGENT_API_KEY` turn
 tracing on; without them it is off. `AMP_TRACE_CONTENT=false` keeps prompts, replies

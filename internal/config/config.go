@@ -61,6 +61,10 @@ type Config struct {
 	EvidenceDir    string
 	KillSwitchFile string
 	PolicyFile     string
+
+	LedgerDatabaseURL string
+	AnchorDatabaseURL string
+	AnchorInterval    time.Duration
 }
 
 // Load reads the configuration.
@@ -82,6 +86,9 @@ func Load() (Config, error) {
 		EvidenceDir:    env("EVIDENCE_DIR", "./data/evidence"),
 		KillSwitchFile: env("KILL_SWITCH_FILE", ""),
 		PolicyFile:     env("POLICY_FILE", ""),
+
+		LedgerDatabaseURL: env("LEDGER_DATABASE_URL", ""),
+		AnchorDatabaseURL: env("ANCHOR_DATABASE_URL", ""),
 	}
 
 	// Browser transport. In proxy mode the agent reaches chrome-devtools-mcp
@@ -124,6 +131,7 @@ func Load() (Config, error) {
 	c.SessionIdleTimeout = durEnv("SESSION_IDLE_TIMEOUT", 10*time.Minute, &errs)
 	c.ToolTimeout = durEnv("TOOL_TIMEOUT", 30*time.Second, &errs)
 	c.ApprovalTTL = durEnv("APPROVAL_TTL", 5*time.Minute, &errs)
+	c.AnchorInterval = durEnv("ANCHOR_INTERVAL", 5*time.Minute, &errs)
 
 	// LLM: an Agent Manager LLM Service Provider when attached, otherwise a
 	// direct OpenAI-compatible endpoint for local development.
@@ -172,6 +180,9 @@ func (c Config) validate() error {
 	}
 	if c.Tier == "production" && c.Mode == policy.ModeAuto {
 		errs = append(errs, errors.New("PERMISSION_MODE=auto is not allowed in production"))
+	}
+	if c.Tier == "production" && c.LedgerDatabaseURL == "" {
+		errs = append(errs, errors.New("LEDGER_DATABASE_URL is required in production; the file ledger is for local development"))
 	}
 	if c.Tier == "production" && !c.RequireUser {
 		errs = append(errs, errors.New("REQUIRE_USER cannot be false in production"))

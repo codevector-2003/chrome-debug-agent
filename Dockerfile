@@ -2,10 +2,12 @@
 # Built by Agent Manager with the Docker build type (dockerfilePath: Dockerfile).
 # Runtime: Go binaries + Node.js (chrome-devtools-mcp) + Debian Chromium.
 #
-# One image, two programs:
-#   agent       the agent (default entrypoint)
-#   mcp-bridge  chrome-devtools-mcp over streamable HTTP, for proxy mode
-#               (run with --entrypoint /usr/local/bin/mcp-bridge)
+# One image, several programs:
+#   agent             the agent (default entrypoint)
+#   mcp-bridge        chrome-devtools-mcp over streamable HTTP, for proxy mode
+#   ledger-verify     checks the ledger (file or Postgres)
+#   ledger-retention  removes ledger sessions past retention (Postgres)
+# Run the others with --entrypoint /usr/local/bin/<name>.
 
 FROM golang:1.26-bookworm AS build
 WORKDIR /src
@@ -13,8 +15,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/agent ./cmd/agent \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/mcp-bridge ./cmd/mcp-bridge
+RUN for c in agent mcp-bridge ledger-verify ledger-retention; do \
+      CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/$c ./cmd/$c || exit 1; \
+    done
 
 FROM node:22-bookworm-slim
 
@@ -30,7 +33,8 @@ RUN npm install -g chrome-devtools-mcp@1.13.0 && npm cache clean --force
 # disable password and card autofill.
 COPY policy/chromium-managed.json /etc/chromium/policies/managed/agent.json
 
-COPY --from=build /out/agent /out/mcp-bridge /usr/local/bin/
+COPY --from=build /out/ /usr/local/bin/
+COPY migrations /app/migrations
 
 # Non-root, numeric UID so Kubernetes runAsNonRoot can verify it.
 RUN mkdir -p /app/data/evidence && chown -R 10014:10014 /app

@@ -47,6 +47,25 @@ func main() {
 	}
 }
 
+// openLedger uses Postgres when LEDGER_DATABASE_URL is set, otherwise the
+// local file (development only; production refuses to start without
+// Postgres).
+func openLedger(cfg config.Config) (ledger.Store, string, error) {
+	if cfg.LedgerDatabaseURL != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		p, err := ledger.OpenPostgres(ctx, ledger.PostgresOptions{
+			URL: cfg.LedgerDatabaseURL, AnchorURL: cfg.AnchorDatabaseURL, AnchorInterval: cfg.AnchorInterval,
+		})
+		return p, "postgres", err
+	}
+	if err := os.MkdirAll(filepath.Dir(cfg.LedgerPath), 0o700); err != nil {
+		return nil, "", err
+	}
+	l, err := ledger.Open(cfg.LedgerPath)
+	return l, "file", err
+}
+
 func browserOptions(cfg config.Config, evidenceDir string) executor.Options {
 	if cfg.MCPTransport == "proxy" {
 		return executor.Options{ProxyURL: cfg.MCPProxyURL, ProxyAPIKey: cfg.MCPProxyAPIKey, ToolTimeout: cfg.ToolTimeout}
@@ -74,10 +93,7 @@ func run(log *slog.Logger) error {
 	if err := os.MkdirAll(evidenceDir, 0o700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.LedgerPath), 0o700); err != nil {
-		return err
-	}
-	led, err := ledger.Open(cfg.LedgerPath)
+	led, ledgerKind, err := openLedger(cfg)
 	if err != nil {
 		return err
 	}
@@ -124,6 +140,16 @@ func run(log *slog.Logger) error {
 
 	sessions := session.NewManager(cfg.MaxSessions, cfg.SessionIdleTimeout, func(s *session.Session, reason string) {
 		_, _ = led.Append(ledger.Record{SessionID: s.ID, Phase: ledger.SessionEvent, User: s.User, Result: "CLOSED_" + reason})
+		if pg, ok := led.(*ledger.Postgres); ok {
+			// Anchor as each session ends, not only on the timer.
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if err := pg.Anchor(ctx); err != nil {
+					log.Warn("anchor failed", "err", err)
+				}
+			}()
+		}
 		log.Info("session closed", "session", s.ID, "reason", reason)
 	})
 	defer sessions.CloseAll()
@@ -146,7 +172,7 @@ func run(log *slog.Logger) error {
 	log.Info("agent listening", "port", cfg.Port, "mode", cfg.Mode, "tier", cfg.Tier,
 		"allowed_domains", cfg.AllowedDomains, "model", cfg.LLMModel, "llm_via_provider", cfg.LLMProviderKey != "",
 		"tracing", tracing, "trace_content", tcfg.TraceContent, "mcp_transport", cfg.MCPTransport,
-		"policy", rules.Source, "policy_sha256", rules.SHA256, "policy_rules", rules.Len())
+		"ledger", ledgerKind, "policy", rules.Source, "policy_sha256", rules.SHA256, "policy_rules", rules.Len())
 
 	select {
 	case err := <-errc:

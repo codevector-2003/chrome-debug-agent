@@ -73,12 +73,12 @@ type Harness struct {
 	cfg    Config
 	model  LLM
 	engine *policy.Engine
-	ledger *ledger.Ledger
+	ledger ledger.Store
 	log    *slog.Logger
 }
 
 // New creates a harness.
-func New(cfg Config, model LLM, engine *policy.Engine, l *ledger.Ledger, log *slog.Logger) *Harness {
+func New(cfg Config, model LLM, engine *policy.Engine, l ledger.Store, log *slog.Logger) *Harness {
 	if cfg.Tracer == nil {
 		cfg.Tracer = telemetry.New(false)
 	}
