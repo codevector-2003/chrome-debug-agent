@@ -67,8 +67,9 @@ type ToolFunction struct {
 
 // Usage is the token usage of one call.
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	Model            string `json:"-"` // model that answered, from the response
 }
 
 // Client calls a chat completions endpoint.
@@ -93,7 +94,8 @@ type response struct {
 		Message      Message `json:"message"`
 		FinishReason string  `json:"finish_reason"`
 	} `json:"choices"`
-	Usage Usage `json:"usage"`
+	Usage Usage  `json:"usage"`
+	Model string `json:"model"`
 }
 
 // Chat sends messages and returns the model's reply.
@@ -143,6 +145,7 @@ func (c *Client) Chat(ctx context.Context, msgs []Message, tools []Tool) (Messag
 	}
 	m := out.Choices[0].Message
 	m.Role = "assistant"
+	out.Usage.Model = out.Model
 	return m, out.Usage, nil
 }
 

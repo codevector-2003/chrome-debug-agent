@@ -36,6 +36,7 @@ import (
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/session"
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/telemetry"
 )
 
 func main() {
@@ -68,6 +69,20 @@ func run(log *slog.Logger) error {
 	}
 	defer led.Close()
 
+	tcfg := telemetry.FromEnv(cfg.AgentVersion)
+	shutdownTracing, tracing, err := telemetry.Setup(context.Background(), tcfg)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Flush buffered spans so the last turn is not lost on shutdown.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := shutdownTracing(ctx); err != nil {
+			log.Warn("trace flush failed", "err", err)
+		}
+	}()
+
 	engine := &policy.Engine{Allowed: cfg.AllowedDomains, Resolver: policy.DefaultResolver}
 	model := &llm.Client{BaseURL: cfg.LLMBaseURL, Model: cfg.LLMModel,
 		ProviderKey: cfg.LLMProviderKey, BearerKey: cfg.LLMBearerKey}
@@ -83,6 +98,8 @@ func run(log *slog.Logger) error {
 		KillSwitchFile:     cfg.KillSwitchFile,
 		Env:                cfg.Env,
 		AgentID:            cfg.AgentID,
+		Model:              cfg.LLMModel,
+		Tracer:             telemetry.New(tcfg.TraceContent),
 		Browser: executor.Options{
 			Command:        cfg.MCPCommand,
 			ChromePath:     cfg.ChromePath,
@@ -114,7 +131,8 @@ func run(log *slog.Logger) error {
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	log.Info("agent listening", "port", cfg.Port, "mode", cfg.Mode, "tier", cfg.Tier,
-		"allowed_domains", cfg.AllowedDomains, "model", cfg.LLMModel, "llm_via_provider", cfg.LLMProviderKey != "")
+		"allowed_domains", cfg.AllowedDomains, "model", cfg.LLMModel, "llm_via_provider", cfg.LLMProviderKey != "",
+		"tracing", tracing, "trace_content", tcfg.TraceContent)
 
 	select {
 	case err := <-errc:

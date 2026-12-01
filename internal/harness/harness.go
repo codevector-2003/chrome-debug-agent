@@ -41,6 +41,7 @@ import (
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/session"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/snapshot"
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/telemetry"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/tools"
 )
 
@@ -56,7 +57,9 @@ type Config struct {
 	KillSwitchFile     string // if this file exists, every action is denied
 	Env                string
 	AgentID            string
+	Model              string // recorded on model-call spans
 	Browser            executor.Options
+	Tracer             *telemetry.Tracer // nil: spans go to the global provider (a no-op unless set up)
 }
 
 // LLM is the model client.
@@ -76,6 +79,9 @@ type Harness struct {
 
 // New creates a harness.
 func New(cfg Config, model LLM, engine *policy.Engine, l *ledger.Ledger, log *slog.Logger) *Harness {
+	if cfg.Tracer == nil {
+		cfg.Tracer = telemetry.New(false)
+	}
 	return &Harness{cfg: cfg, model: model, engine: engine, ledger: l, log: log, tools: tools.LLMTools()}
 }
 
@@ -98,10 +104,15 @@ Finish with a short report:
 If you found nothing wrong, say so and list what you checked.`
 
 // Turn runs one chat turn for s and returns the agent's reply.
-func (h *Harness) Turn(ctx context.Context, s *session.Session, message string) (string, error) {
+func (h *Harness) Turn(ctx context.Context, s *session.Session, message string) (reply string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.MaxWallTime)
 	defer cancel()
+	ctx, span := h.cfg.Tracer.StartTurn(ctx, s.ID, s.User, string(s.Mode), message)
+	defer func() { span.End(reply, err) }()
+	return h.turn(ctx, s, message)
+}
 
+func (h *Harness) turn(ctx context.Context, s *session.Session, message string) (string, error) {
 	s.History = append(s.History, llm.Message{Role: "user", Content: message})
 	s.History = trimHistory(s.History, h.cfg.MaxHistory)
 
@@ -112,7 +123,7 @@ func (h *Harness) Turn(ctx context.Context, s *session.Session, message string) 
 		if step >= h.cfg.MaxSteps {
 			return h.finish(ctx, s, "The step budget for this request is used up. Do not call any more tools. Write your report now from the evidence you have, and say what you could not check.")
 		}
-		reply, usage, err := h.model.Chat(ctx, h.messages(s), h.tools)
+		reply, usage, err := h.chat(ctx, s, h.tools)
 		if err != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return "The time budget for this request ran out before the investigation finished. Ask again to continue.", nil
@@ -134,12 +145,38 @@ func (h *Harness) Turn(ctx context.Context, s *session.Session, message string) 
 
 func (h *Harness) finish(ctx context.Context, s *session.Session, instruction string) (string, error) {
 	s.History = append(s.History, llm.Message{Role: "user", Content: "[harness] " + instruction})
-	reply, _, err := h.model.Chat(ctx, h.messages(s), nil)
+	reply, _, err := h.chat(ctx, s, nil)
 	if err != nil {
 		return "", err
 	}
 	s.History = append(s.History, reply)
 	return reply.Content, nil
+}
+
+// chat calls the model inside a model-call span.
+func (h *Harness) chat(ctx context.Context, s *session.Session, tl []llm.Tool) (llm.Message, llm.Usage, error) {
+	msgs := h.messages(s)
+	ctx, span := h.cfg.Tracer.StartLLM(ctx, h.cfg.Model, traceMessages(msgs))
+	reply, usage, err := h.model.Chat(ctx, msgs, tl)
+	var out *telemetry.Message
+	if err == nil {
+		m := traceMessages([]llm.Message{reply})[0]
+		out = &m
+	}
+	span.End(usage.Model, usage.PromptTokens, usage.CompletionTokens, out, err)
+	return reply, usage, err
+}
+
+func traceMessages(msgs []llm.Message) []telemetry.Message {
+	out := make([]telemetry.Message, 0, len(msgs))
+	for _, m := range msgs {
+		tm := telemetry.Message{Role: m.Role, Content: m.Content}
+		for _, tc := range m.ToolCalls {
+			tm.ToolCalls = append(tm.ToolCalls, telemetry.ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments})
+		}
+		out = append(out, tm)
+	}
+	return out
 }
 
 func (h *Harness) messages(s *session.Session) []llm.Message {
@@ -161,12 +198,28 @@ func trimHistory(msgs []llm.Message, max int) []llm.Message {
 }
 
 // act governs one proposed tool call and returns the text for the model.
+// Each proposal gets a tool span carrying the policy decision and the
+// ledger's action_id.
 func (h *Harness) act(ctx context.Context, s *session.Session, tc llm.ToolCall) string {
 	actionID := session.NewID()
 	name := tc.Function.Name
 	args := map[string]any{}
 	_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
 	intent := strings.TrimSpace(strArg(args, "intent"))
+	traced := map[string]any{}
+	for k, v := range args {
+		if k != "intent" {
+			traced[k] = v
+		}
+	}
+	ctx, span := h.cfg.Tracer.StartAction(ctx, actionID, name, intent, traced)
+	status, out, err := h.govern(ctx, s, tc, actionID, name, args, intent, span)
+	span.End(status, out, err)
+	return out
+}
+
+func (h *Harness) govern(ctx context.Context, s *session.Session, tc llm.ToolCall, actionID, name string,
+	args map[string]any, intent string, span *telemetry.Action) (string, string, error) {
 
 	spec, known := tools.Lookup(name)
 	a := policy.Action{Tool: name, Intent: intent, Class: "unknown"}
@@ -217,7 +270,7 @@ func (h *Harness) act(ctx context.Context, s *session.Session, tc llm.ToolCall) 
 	rec.Phase = ledger.Proposed
 	if _, err := h.ledger.Append(rec); err != nil {
 		h.log.Error("ledger unavailable", "err", err)
-		return "NOT RUN: the audit ledger is unavailable, so no actions can run. Tell the user."
+		return telemetry.StatusError, "NOT RUN: the audit ledger is unavailable, so no actions can run. Tell the user.", err
 	}
 
 	// 2. Decide.
@@ -240,18 +293,19 @@ func (h *Harness) act(ctx context.Context, s *session.Session, tc llm.ToolCall) 
 	rec.Phase, rec.Decision, rec.RuleID, rec.Risk = ledger.Decided, string(res.Decision), res.RuleID, string(res.Risk)
 	if _, err := h.ledger.Append(rec); err != nil {
 		h.log.Error("ledger unavailable", "err", err)
-		return "NOT RUN: the audit ledger is unavailable, so no actions can run. Tell the user."
+		return telemetry.StatusError, "NOT RUN: the audit ledger is unavailable, so no actions can run. Tell the user.", err
 	}
+	span.Decided(string(res.Decision), res.RuleID, string(res.Risk), base.Element)
 	h.log.Info("action decided", "session", s.ID, "action", actionID, "tool", name,
 		"decision", res.Decision, "rule", res.RuleID, "risk", res.Risk)
 
 	switch res.Decision {
 	case policy.Deny:
-		return fmt.Sprintf("DENIED by policy (rule %s): %s. Do not retry this action.", res.RuleID, res.Reason)
+		return telemetry.StatusDenied, fmt.Sprintf("DENIED by policy (rule %s): %s. Do not retry this action.", res.RuleID, res.Reason), nil
 	case policy.Ask:
 		h.complete(base, "NOT_RUN_APPROVAL_UNAVAILABLE", "", nil, 0)
-		return fmt.Sprintf("NEEDS APPROVAL (rule %s): %s. Approvals are not available in this build, so the action was not run. "+
-			"Do not retry it. Tell the user exactly what you wanted to do and why, so they can decide.", res.RuleID, res.Reason)
+		return telemetry.StatusApproval, fmt.Sprintf("NEEDS APPROVAL (rule %s): %s. Approvals are not available in this build, so the action was not run. "+
+			"Do not retry it. Tell the user exactly what you wanted to do and why, so they can decide.", res.RuleID, res.Reason), nil
 	}
 
 	// 3. Run.
@@ -261,14 +315,14 @@ func (h *Harness) act(ctx context.Context, s *session.Session, tc llm.ToolCall) 
 	var blocked errBlocked
 	if errors.As(err, &blocked) {
 		h.complete(base, "BLOCKED_BY_POLICY", blocked.msg, evidence, dur)
-		return blocked.msg
+		return telemetry.StatusBlocked, blocked.msg, nil
 	}
 	if err != nil {
 		h.complete(base, "ERROR", err.Error(), evidence, dur)
-		return "ERROR: " + err.Error()
+		return telemetry.StatusError, "ERROR: " + err.Error(), err
 	}
 	h.complete(base, "OK", "", evidence, dur)
-	return wrapUntrusted(name, trim(text, h.cfg.MaxToolOutputChars))
+	return telemetry.StatusSuccess, wrapUntrusted(name, trim(text, h.cfg.MaxToolOutputChars)), nil
 }
 
 func (h *Harness) complete(base ledger.Record, result, errText string, evidence []string, dur time.Duration) {

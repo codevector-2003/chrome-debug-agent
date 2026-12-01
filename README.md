@@ -21,6 +21,7 @@ on WSO2 Agent Manager with the Docker build type.
 - [Run it locally](#run-it-locally)
 - [Deploy on Agent Manager](#deploy-on-agent-manager)
 - [Implementation status](#implementation-status)
+- [Tracing](#tracing)
 - [Core idea](#core-idea-the-model-proposes-the-harness-decides)
 - [Architecture](#architecture)
 - [Trust boundaries](#trust-boundaries)
@@ -107,8 +108,9 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 | Evidence: before/after screenshots with sha256 in the ledger | Built, local directory |
 | Session ownership from forwarded JWT, kill endpoint, session limits, idle timeout | Built |
 | Global kill switch | Built as `KILL_SWITCH_FILE` (Postgres flag in step 3) |
+| OpenTelemetry traces to Agent Manager: turn, model-call and tool spans with governance attributes and `action_id` | Built ([Tracing](#tracing)) |
 | YAML policy file, visible-text vs accessible-name check, hit test over CDP | Step 2 |
-| Postgres ledger with INSERT-only role and anchoring, object store, OTel spans | Step 3 |
+| Postgres ledger with INSERT-only role and anchoring, object store | Step 3 |
 | Approvals (pause and resume); `ask` decisions currently return "not run" | Step 4 |
 | Egress proxy deployment and NetworkPolicy | Step 5 |
 | LangGraphGo in `graph/` | Deferred: the harness owns the loop; add only if it earns its place |
@@ -128,6 +130,33 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 - **Privacy:** by default the server sends usage statistics to Google and trace URLs
   to the CrUX API. The executor always passes `--no-usage-statistics
   --no-performance-crux`.
+
+## Tracing
+
+Agent Manager's automatic instrumentation is Python-only, so this agent creates its
+own OpenTelemetry spans ([`internal/telemetry`](internal/telemetry/telemetry.go)) and
+exports them over OTLP/HTTP to `AMP_OTEL_ENDPOINT` + `/v1/traces` with the
+`x-amp-api-key` header, like the [.NET sample](../dotnet-agent/AmpTelemetry.cs). The
+attributes are the ones the Agent Manager observer classifies spans by:
+
+```
+invoke_agent chrome-debug-agent   traceloop.span.kind=agent, gen_ai.conversation.id=<session>
+ ├─ chat <model>                  traceloop.span.kind=llm, gen_ai.request.model,
+ │                                gen_ai.usage.input_tokens / output_tokens, gen_ai.*.messages
+ ├─ execute_tool click            traceloop.span.kind=tool, traceloop.entity.name=click,
+ │                                traceloop.entity.input / output, tool.status,
+ │                                governance.decision / rule_id / risk / element / intent, action_id
+ └─ ...
+```
+
+- Every proposed action gets a tool span, including denied ones (`tool.status=denied`,
+  `approval_required` or `blocked_by_policy`), so traces show what the agent tried as
+  well as what it did. Policy outcomes are not marked as span errors.
+- `action_id` matches the ledger row, linking a trace to its audit record.
+- With `AMP_TRACE_CONTENT=false`, spans keep names, decisions, intents and timings but
+  no prompts, replies or page text.
+- **Verify on deployment:** how the trace view shows a tool span whose status is
+  `denied` rather than an error.
 
 ## Core idea: the model proposes, the harness decides
 
@@ -517,6 +546,10 @@ combination.
 
 Planned: `POLICY_FILE` (step 2), `LEDGER_DATABASE_URL` and `EVIDENCE_BUCKET`
 (step 3), `APPROVAL_TTL` (step 4; must stay below `SESSION_IDLE_TIMEOUT`).
+
+Tracing (set by Agent Manager): `AMP_OTEL_ENDPOINT` and `AMP_AGENT_API_KEY` turn
+tracing on; without them it is off. `AMP_TRACE_CONTENT=false` keeps prompts, replies
+and page output out of spans. `OTEL_SERVICE_NAME` defaults to `chrome-debug-agent`.
 
 Set by Agent Manager (read-only): `LLM_PROVIDER_URL`, `LLM_PROVIDER_KEY`,
 `AMP_OTEL_ENDPOINT`, `AMP_AGENT_API_KEY`, `AMP_TRACE_CONTENT`, `AMP_AGENTID_*`.
