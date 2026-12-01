@@ -399,6 +399,13 @@ Enforcement:
    the egress proxy, DNS, the AI Gateway, the Agent Manager OTel endpoint and Postgres;
    the proxy may reach only public addresses on 80/443. Chrome cannot bypass the proxy
    even if its flags are wrong.
+   - **On Agent Manager**, the agent runs in a sandbox whose own NetworkPolicy allows
+     only DNS, the platform gateway and public addresses on 80/443, so it already
+     cannot reach private addresses. That policy also blocks the egress proxy, and
+     Chrome fails with `ERR_PROXY_CONNECTION_FAILED`. Apply
+     [`deploy/amp-allow-egress-proxy.yaml`](deploy/amp-allow-egress-proxy.yaml) once
+     in the agent's namespace (set it first; see the file) to allow the agent's pods to
+     reach the proxy and nothing more.
 3. **Chromium flags and policy**: `--disable-quic`, WebRTC limited to proxied
    connections, a managed policy file with `URLBlocklist` (`file://*`, `chrome://*`)
    and `DownloadRestrictions=3`.

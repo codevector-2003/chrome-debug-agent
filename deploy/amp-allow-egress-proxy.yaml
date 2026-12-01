@@ -1,0 +1,37 @@
+# Lets the agent, deployed by Agent Manager, reach the egress proxy.
+#
+# Agent Manager runs agents in a sandbox whose NetworkPolicy allows only DNS,
+# the platform's gateway and public addresses on 80/443. The egress proxy is a
+# private cluster address on port 3128, so Chrome fails with
+# ERR_PROXY_CONNECTION_FAILED until this policy is added. Network policies
+# add up: this one allows the agent's pods, and nothing else, to reach only
+# the proxy's slot ports and admin API. Every other sandbox rule still applies.
+#
+# Set the namespace to the one Agent Manager created for the agent's project
+# and environment:
+#   kubectl get pods -A -l openchoreo.dev/component=chrome-debug-agent
+# The policy selects the pods by component name, which stays the same across
+# redeploys, so it is applied once per project and environment.
+#
+# The ports must match the proxy (deploy/egress-proxy.yaml): 3128 + slot for
+# each session slot (raise endPort with EGRESS_SLOTS), and 3199 for its admin
+# API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: chrome-debug-agent-to-egress-proxy
+  namespace: dp-default-browser-agent-default-f2888c4a # ADJUST
+spec:
+  podSelector:
+    matchLabels:
+      openchoreo.dev/component: chrome-debug-agent
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: chrome-agent }
+          podSelector:
+            matchLabels: { app: chrome-egress-proxy }
+      ports:
+        - { protocol: TCP, port: 3128, endPort: 3130 }
+        - { protocol: TCP, port: 3199 }
