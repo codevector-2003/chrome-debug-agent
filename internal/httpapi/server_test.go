@@ -133,6 +133,36 @@ func TestChatContract(t *testing.T) {
 	}
 }
 
+// Agent Manager's Try it panel picks the session id and sends it with the
+// first message.
+func TestClientChosenSessionID(t *testing.T) {
+	srv := newServer(t, true)
+	code, out := do(t, "POST", srv.URL+"/chat", token("alice"), `{"message":"hi","session_id":"session-42","context":{}}`)
+	if code != 200 || out["session_id"] != "session-42" || out["response"] != "echo: hi" {
+		t.Fatalf("first message with a new id: %d %v", code, out)
+	}
+	if code, out := do(t, "POST", srv.URL+"/chat", token("alice"), `{"message":"again","session_id":"session-42"}`); code != 200 || out["session_id"] != "session-42" {
+		t.Fatalf("follow-up: %d %v", code, out)
+	}
+	if code, _ := do(t, "POST", srv.URL+"/chat", token("mallory"), `{"message":"x","session_id":"session-42"}`); code != 404 {
+		t.Fatalf("another user must not take over a live session: %d", code)
+	}
+	if code, _ := do(t, "POST", srv.URL+"/chat", token("alice"), `{"message":"x","session_id":"../etc"}`); code != 400 {
+		t.Fatalf("a malformed id must be refused: %d", code)
+	}
+
+	// After the session ends, its id stays with its owner.
+	if code, _ := do(t, "POST", srv.URL+"/sessions/session-42/kill", token("alice"), ""); code != 200 {
+		t.Fatalf("kill: %d", code)
+	}
+	if code, _ := do(t, "POST", srv.URL+"/chat", token("mallory"), `{"message":"x","session_id":"session-42"}`); code != 404 {
+		t.Fatalf("another user must not reuse an ended session's id: %d", code)
+	}
+	if code, _ := do(t, "POST", srv.URL+"/chat", token("alice"), `{"message":"x","session_id":"session-42"}`); code != 404 {
+		t.Fatalf("a killed session must stay stopped: %d", code)
+	}
+}
+
 func TestSessionLimitAndBadInput(t *testing.T) {
 	srv := newServer(t, false)
 	if code, _ := do(t, "POST", srv.URL+"/chat", "", `{"message":""}`); code != 400 {

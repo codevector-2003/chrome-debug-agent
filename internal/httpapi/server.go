@@ -193,6 +193,25 @@ func (s *Server) owns(sessionID, user string) bool {
 	return false
 }
 
+// claimable reports whether user may start a session under a client-chosen
+// id: no other user's records carry it, so a session that ended (for example
+// after the idle timeout) stays its owner's.
+func (s *Server) claimable(id, user string) bool {
+	if !session.ValidID(id) {
+		return true // CreateWithID refuses it with a clear error
+	}
+	recs, err := s.Ledger.Session(id)
+	if err != nil {
+		return false
+	}
+	for _, rec := range recs {
+		if rec.User != "" && rec.User != user {
+			return false
+		}
+	}
+	return true
+}
+
 // listEvidence lists a session's screenshots (kept for EVIDENCE_RETENTION).
 func (s *Server) listEvidence(w http.ResponseWriter, r *http.Request) {
 	user, ok := s.user(w, r)
@@ -262,37 +281,49 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mode := s.Mode
+	if req.Mode != "" {
+		m, perr := policy.ParseMode(req.Mode)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, perr.Error())
+			return
+		}
+		mode = policy.Clamp(s.Mode, m)
+	}
+
 	var sess *session.Session
 	var err error
-	if req.SessionID != "" {
-		sess, err = s.Sessions.Get(req.SessionID, user)
-		if errors.Is(err, session.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "session not found; omit session_id to start a new one")
-			return
-		}
-	} else {
-		mode := s.Mode
-		if req.Mode != "" {
-			m, perr := policy.ParseMode(req.Mode)
-			if perr != nil {
-				writeError(w, http.StatusBadRequest, perr.Error())
-				return
-			}
-			mode = policy.Clamp(s.Mode, m)
-		}
+	created := false
+	switch {
+	case req.SessionID == "":
 		sess, err = s.Sessions.Create(user, mode)
-		if errors.Is(err, session.ErrFull) {
-			writeError(w, http.StatusTooManyRequests, "the agent is busy with other sessions; try again shortly")
-			return
-		}
-		if err == nil {
-			_, _ = s.Ledger.Append(ledger.Record{SessionID: sess.ID, Phase: ledger.SessionEvent, User: user,
-				Mode: string(mode), Result: "CREATED"})
+		created = err == nil
+	default:
+		sess, err = s.Sessions.Get(req.SessionID, user)
+		if errors.Is(err, session.ErrNotFound) && s.claimable(req.SessionID, user) {
+			// Agent Manager's chat clients choose the session id and send
+			// it with the first message, so an unknown id starts a session
+			// under that id.
+			sess, created, err = s.Sessions.CreateWithID(req.SessionID, user, mode)
 		}
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, session.ErrNotFound):
+		writeError(w, http.StatusNotFound, "session not found; omit session_id to start a new one")
+		return
+	case errors.Is(err, session.ErrInvalidID):
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, session.ErrFull):
+		writeError(w, http.StatusTooManyRequests, "the agent is busy with other sessions; try again shortly")
+		return
+	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if created {
+		_, _ = s.Ledger.Append(ledger.Record{SessionID: sess.ID, Phase: ledger.SessionEvent, User: user,
+			Mode: string(sess.Mode), Result: "CREATED"})
 	}
 
 	if !sess.TryAcquire() {

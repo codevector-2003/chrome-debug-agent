@@ -64,7 +64,7 @@ curl -s localhost:8000/chat -H 'Content-Type: application/json' \
   -d '{"message":"Open https://example.com and check it for console errors and failed requests."}'
 ```
 
-The reply includes a `session_id`; send it back to continue. The ledger is at
+The reply includes a `session_id`; send it back to continue. A client may also choose the id itself, as Agent Manager's Try it panel does: an id the agent has not seen starts a new session under it. The ledger is at
 `./data/ledger.jsonl` and screenshots under `./data/evidence/`.
 
 ```bash
@@ -95,7 +95,7 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
    (see [Configuration](#configuration)). Production refuses `ALLOWED_DOMAINS=*`,
    `auto` mode and `REQUIRE_USER=false` at startup.
 6. Sandbox tier: **T2 (gVisor)**. Resources: 1 GiB / 1 CPU request, 2 GiB limit.
-7. Mount a persistent volume at `/app/data` so the ledger survives restarts, and run
+7. Mount a persistent volume at `/data` so the ledger survives restarts, and run
    **one replica**.
 
 ## Implementation status

@@ -23,7 +23,10 @@ paths:
                   example: "https://shop.example.com/checkout shows a blank page. Why?"
                 session_id:
                   type: string
-                  description: Continue an existing session. Omit to start a new one.
+                  description: >-
+                    The conversation. An id the agent has not seen starts a new session under that
+                    id (Agent Manager's Try it panel chooses its own); a known id continues it. Omit
+                    to have the agent choose one. 1-64 letters, digits, '-' or '_'.
                 mode:
                   type: string
                   enum: [observe, ask, guarded, auto]

@@ -38,7 +38,9 @@ COPY --from=build /out/ /usr/local/bin/
 COPY migrations /app/migrations
 
 # Non-root, numeric UID so Kubernetes runAsNonRoot can verify it.
-RUN mkdir -p /app/data/evidence && chown -R 10014:10014 /app
+# Agent Manager runs the container with a read-only root filesystem and a
+# writable volume at /data; elsewhere /data is a plain directory.
+RUN mkdir -p /data/evidence && chown -R 10014:10014 /app /data
 WORKDIR /app
 USER 10014
 
@@ -49,8 +51,8 @@ ENV HOME=/tmp \
     MCP_COMMAND=chrome-devtools-mcp \
     CHROME_PATH=/usr/bin/chromium \
     CHROME_EXTRA_ARGS="--no-sandbox --disable-dev-shm-usage" \
-    LEDGER_PATH=/app/data/ledger.jsonl \
-    EVIDENCE_DIR=/app/data/evidence
+    LEDGER_PATH=/data/ledger.jsonl \
+    EVIDENCE_DIR=/data/evidence
 
 # 8000: agent. 8090: mcp-bridge. 3128+: egress proxy slots, 3199: its admin API.
 EXPOSE 8000 8090 3128 3199
