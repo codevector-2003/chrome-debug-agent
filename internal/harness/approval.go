@@ -23,12 +23,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
@@ -65,14 +64,14 @@ func (h *Harness) requestApproval(ctx context.Context, s *session.Session, base 
 			ap.PageURL = url
 		}
 	}
-	if r, err := b.Call(ctx, "take_screenshot", map[string]any{"pageId": s.PageID, "format": "png"}); err == nil && !r.IsError && len(r.Images) > 0 {
-		ap.Screenshot = r.Images[0].Data
+	if r, err := b.Call(ctx, "take_screenshot", screenshotArgs(s.PageID)); err == nil && !r.IsError && len(r.Images) > 0 {
+		ap.Screenshot, ap.ScreenshotMIME = r.Images[0].Data, r.Images[0].MIMEType
 		sum := sha256.Sum256(ap.Screenshot)
 		ap.ScreenshotSHA = hex.EncodeToString(sum[:])
-		if h.cfg.EvidenceDir != "" {
-			dir := filepath.Join(h.cfg.EvidenceDir, s.ID)
-			if os.MkdirAll(dir, 0o700) == nil {
-				_ = os.WriteFile(filepath.Join(dir, ap.ActionID+"-approval.png"), ap.Screenshot, 0o600)
+		if h.cfg.Evidence != nil {
+			if _, err := h.cfg.Evidence.Put(ctx, evidence.Item{SessionID: s.ID, ActionID: ap.ActionID, Kind: evidence.Approval,
+				MIME: ap.ScreenshotMIME, Data: ap.Screenshot}); err != nil {
+				h.log.Warn("approval evidence not stored", "action", ap.ActionID, "err", err)
 			}
 		}
 	}
@@ -230,20 +229,20 @@ func (h *Harness) resolve(ctx context.Context, s *session.Session, actionID stri
 	aspan.Decided("approved", ap.RuleID, ap.Risk, base.Element)
 	h.log.Info("approval granted", "session", s.ID, "action", ap.ActionID)
 	start := time.Now()
-	text, evidence, err := h.run(actx, s, ap.ActionID, ap.Tool, ap.Args, ap.Element, spec)
+	text, shots, err := h.run(actx, s, ap.ActionID, ap.Tool, ap.Args, ap.Element, spec)
 	dur := time.Since(start)
 	var blocked errBlocked
 	switch {
 	case errors.As(err, &blocked):
-		h.complete(base, "BLOCKED_BY_POLICY", blocked.msg, evidence, dur)
+		h.complete(base, "BLOCKED_BY_POLICY", blocked.msg, shots, dur)
 		aspan.End(telemetry.StatusBlocked, blocked.msg, nil)
 		h.note(s, fmt.Sprintf("The user approved %s. Result: %s", what, blocked.msg))
 	case err != nil:
-		h.complete(base, "ERROR", err.Error(), evidence, dur)
+		h.complete(base, "ERROR", err.Error(), shots, dur)
 		aspan.End(telemetry.StatusError, "", err)
 		h.note(s, fmt.Sprintf("The user approved %s, but it failed: %s", what, err))
 	default:
-		h.complete(base, "OK", "", evidence, dur)
+		h.complete(base, "OK", "", shots, dur)
 		out := wrapUntrusted(ap.Tool, trim(text, h.cfg.MaxToolOutputChars))
 		aspan.End(telemetry.StatusSuccess, out, nil)
 		h.note(s, fmt.Sprintf("The user approved %s and it ran. Result:\n%s", what, out))

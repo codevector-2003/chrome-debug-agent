@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/harness"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/policy"
@@ -38,6 +39,7 @@ type Server struct {
 	Harness        *harness.Harness
 	Sessions       *session.Manager
 	Ledger         ledger.Store
+	Evidence       evidence.Store
 	Mode           policy.Mode
 	Version        string
 	Policy         string // short sha256 of the active policy file
@@ -54,6 +56,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /chat", s.chat)
 	mux.HandleFunc("POST /sessions/{id}/kill", s.kill)
 	mux.HandleFunc("GET /sessions/{id}/ledger", s.sessionLedger)
+	mux.HandleFunc("GET /sessions/{id}/evidence", s.listEvidence)
+	mux.HandleFunc("GET /sessions/{id}/evidence/{action}/{kind}", s.getEvidence)
 	mux.HandleFunc("POST /approvals/{id}", s.decide)
 	mux.HandleFunc("GET /approvals/{id}/screenshot", s.approvalScreenshot)
 	return mux
@@ -169,9 +173,73 @@ func (s *Server) approvalScreenshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no screenshot for that action")
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Type", ap.ScreenshotMIME)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(ap.Screenshot)
+}
+
+// owns reports whether user owns the session, from its ledger records. This
+// works after the session has ended.
+func (s *Server) owns(sessionID, user string) bool {
+	recs, err := s.Ledger.Session(sessionID)
+	if err != nil {
+		return false
+	}
+	for _, rec := range recs {
+		if rec.User != "" {
+			return rec.User == user
+		}
+	}
+	return false
+}
+
+// listEvidence lists a session's screenshots (kept for EVIDENCE_RETENTION).
+func (s *Server) listEvidence(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.user(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if s.Evidence == nil || !s.owns(id, user) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	items, err := s.Evidence.List(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read evidence")
+		return
+	}
+	type entry struct {
+		evidence.Item
+		URL string `json:"url"`
+	}
+	out := make([]entry, 0, len(items))
+	for _, it := range items {
+		out = append(out, entry{Item: it, URL: "/sessions/" + id + "/evidence/" + it.ActionID + "/" + it.Kind})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session_id": id, "evidence": out})
+}
+
+// getEvidence returns one screenshot.
+func (s *Server) getEvidence(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.user(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if s.Evidence == nil || !s.owns(id, user) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	it, err := s.Evidence.Get(r.Context(), id, r.PathValue("action"), r.PathValue("kind"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "no such evidence (it may have passed its retention period)")
+		return
+	}
+	w.Header().Set("Content-Type", it.MIME)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Evidence-SHA256", it.SHA256)
+	_, _ = w.Write(it.Data)
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
@@ -267,14 +335,7 @@ func (s *Server) sessionLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Only the owner may read a session's ledger, including after it ended.
-	owned := false
-	for _, rec := range recs {
-		if rec.User != "" {
-			owned = rec.User == user
-			break
-		}
-	}
-	if !owned {
+	if !s.owns(id, user) {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
 	}

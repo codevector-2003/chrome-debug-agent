@@ -79,6 +79,7 @@ func (o Options) Flags() []string {
 		"--no-file-navigations",
 		"--redactNetworkHeaders",
 		"--viewport=1280x800",
+		"--screenshotMaxWidth=1280",
 		"--chromeArg=--disable-quic",
 		"--chromeArg=--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 	)

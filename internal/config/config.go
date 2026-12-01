@@ -65,6 +65,7 @@ type Config struct {
 	LedgerDatabaseURL string
 	AnchorDatabaseURL string
 	AnchorInterval    time.Duration
+	EvidenceRetention time.Duration
 }
 
 // Load reads the configuration.
@@ -132,6 +133,7 @@ func Load() (Config, error) {
 	c.ToolTimeout = durEnv("TOOL_TIMEOUT", 30*time.Second, &errs)
 	c.ApprovalTTL = durEnv("APPROVAL_TTL", 5*time.Minute, &errs)
 	c.AnchorInterval = durEnv("ANCHOR_INTERVAL", 5*time.Minute, &errs)
+	c.EvidenceRetention = durEnv("EVIDENCE_RETENTION", 7*24*time.Hour, &errs)
 
 	// LLM: an Agent Manager LLM Service Provider when attached, otherwise a
 	// direct OpenAI-compatible endpoint for local development.

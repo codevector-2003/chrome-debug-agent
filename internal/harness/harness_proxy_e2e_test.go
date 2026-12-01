@@ -17,7 +17,6 @@
 package harness
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -29,6 +28,7 @@ import (
 	"time"
 
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/bridge"
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
@@ -100,7 +100,7 @@ func TestProxyE2E(t *testing.T) {
 
 	h := New(Config{
 		MaxSteps: 10, MaxClicks: 5, MaxHighRisk: 2, MaxToolOutputChars: 8000,
-		MaxWallTime: 3 * time.Minute, MaxHistory: 60, EvidenceDir: filepath.Join(dir, "evidence"), Env: "test",
+		MaxWallTime: 3 * time.Minute, MaxHistory: 60, Evidence: evidence.Dir{Root: filepath.Join(dir, "evidence")}, Env: "test",
 		Browser: executor.Options{ProxyURL: srv.URL, ProxyAPIKey: "bridge-secret", ToolTimeout: 60 * time.Second},
 	}, recorder, &policy.Engine{Allowed: []string{"example.com"}, Resolver: policy.DefaultResolver}, led, quiet)
 
@@ -128,13 +128,13 @@ func TestProxyE2E(t *testing.T) {
 	}
 
 	// Evidence came back inline as a real PNG.
-	shots, _ := filepath.Glob(filepath.Join(dir, "evidence", s.ID, "*.png"))
+	shots, _ := filepath.Glob(filepath.Join(dir, "evidence", s.ID, "*.webp"))
 	if len(shots) != 2 {
 		t.Fatalf("want before/after screenshots, got %v", shots)
 	}
-	png, _ := os.ReadFile(shots[0])
-	if !bytes.HasPrefix(png, []byte("\x89PNG")) {
-		t.Fatalf("screenshot is not a PNG (first bytes %q)", png[:min(8, len(png))])
+	img, _ := os.ReadFile(shots[0])
+	if !isWebP(img) {
+		t.Fatalf("screenshot is not WebP (first bytes %q)", img[:min(12, len(img))])
 	}
 
 	// Ending the session closes its browser on the bridge.

@@ -28,6 +28,7 @@ spec:
               command: ["/usr/local/bin/ledger-retention"]
               env:
                 - { name: LEDGER_RETENTION, value: "2160h" }
+                - { name: EVIDENCE_RETENTION, value: "168h" }
                 - name: RETENTION_DATABASE_URL
                   valueFrom:
                     secretKeyRef: { name: chrome-agent-ledger-retention, key: url }

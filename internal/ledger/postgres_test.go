@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 )
 
 // testDB creates a fresh database with the ledger schema and returns URLs
@@ -70,17 +72,19 @@ func testDB(t *testing.T) (admin, writer, retention string) {
 	u, _ := url.Parse(base)
 	u.Path = "/" + name
 	admin = u.String()
-	sql, err := os.ReadFile("../../migrations/001_ledger.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
 	ac, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ac.Close(ctx)
-	if _, err := ac.Exec(ctx, string(sql)); err != nil {
-		t.Fatalf("migration: %v", err)
+	for _, m := range []string{"001_ledger.sql", "002_evidence.sql"} {
+		sql, err := os.ReadFile("../../migrations/" + m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ac.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("migration %s: %v", m, err)
+		}
 	}
 	u.User = url.UserPassword("test_agent", "agent")
 	writer = u.String()
@@ -263,5 +267,74 @@ func TestPostgresRetention(t *testing.T) {
 	}
 	if vrep.Sessions != 1 || vrep.Checkpoints != 1 {
 		t.Fatalf("verify: %+v", vrep)
+	}
+}
+
+func TestPostgresEvidence(t *testing.T) {
+	admin, writer, retention := testDB(t)
+	ctx := context.Background()
+	led, _ := OpenPostgres(ctx, PostgresOptions{URL: writer})
+	ev, err := evidence.OpenPostgres(ctx, writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+
+	img := []byte("RIFF\x00\x00\x00\x00WEBPVP8 before")
+	sum, err := ev.Put(ctx, evidence.Item{SessionID: "s", ActionID: "a1", Kind: evidence.Before, MIME: "image/webp", Data: img})
+	if err != nil {
+		t.Fatal(err)
+	}
+	led.Append(Record{SessionID: "s", ActionID: "a1", Phase: Completed, Evidence: []string{"before:" + sum}})
+	led.Close()
+
+	got, err := ev.Get(ctx, "s", "a1", evidence.Before)
+	if err != nil || string(got.Data) != string(img) || got.Bytes != len(img) {
+		t.Fatalf("get: %+v %v", got, err)
+	}
+	rep, err := VerifyPostgres(ctx, writer, "")
+	if err != nil || rep.Evidence != 1 {
+		t.Fatalf("verify: %+v %v", rep, err)
+	}
+
+	// Neither the agent nor the owner can delete or replace evidence.
+	for _, q := range []string{"DELETE FROM ledger_evidence", "UPDATE ledger_evidence SET data = 'x'"} {
+		if err := exec(t, writer, q); err == nil {
+			t.Errorf("agent: %q should be refused", q)
+		}
+		if err := exec(t, admin, q); err == nil {
+			t.Errorf("owner: %q should be refused", q)
+		}
+	}
+
+	// An image swapped behind the triggers' back is caught.
+	exec(t, admin, "ALTER TABLE ledger_evidence DISABLE TRIGGER USER")
+	exec(t, admin, "UPDATE ledger_evidence SET data = 'tampered'")
+	if _, err := VerifyPostgres(ctx, admin, ""); err == nil || !strings.Contains(err.Error(), "no longer matches") {
+		t.Fatalf("a replaced image must be caught, got %v", err)
+	}
+	// So is a consistent replacement whose hash is not the one in the ledger.
+	exec(t, admin, "UPDATE ledger_evidence SET sha256 = encode(sha256(data), 'hex')")
+	exec(t, admin, "ALTER TABLE ledger_evidence ENABLE TRIGGER USER")
+	if _, err := VerifyPostgres(ctx, admin, ""); err == nil || !strings.Contains(err.Error(), "not the one recorded in the ledger") {
+		t.Fatalf("a re-hashed replacement must be caught, got %v", err)
+	}
+
+	// Retention removes old evidence; the agent cannot.
+	exec(t, admin, "ALTER TABLE ledger_evidence DISABLE TRIGGER USER")
+	exec(t, admin, "UPDATE ledger_evidence SET time = now() - interval '8 days'")
+	exec(t, admin, "ALTER TABLE ledger_evidence ENABLE TRIGGER USER")
+	if _, err := evidence.Retain(ctx, writer, 7*24*time.Hour); err == nil {
+		t.Fatal("the agent role must not be able to delete evidence")
+	}
+	if n, err := evidence.Retain(ctx, retention, 7*24*time.Hour); err != nil || n != 1 {
+		t.Fatalf("retention: %d %v", n, err)
+	}
+	if _, err := ev.Get(ctx, "s", "a1", evidence.Before); !errors.Is(err, evidence.ErrNotFound) {
+		t.Fatalf("after retention: %v", err)
+	}
+	// The ledger still verifies after its evidence is gone.
+	if _, err := VerifyPostgres(ctx, writer, ""); err != nil {
+		t.Fatalf("verify after evidence retention: %v", err)
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/config"
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/harness"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/httpapi"
@@ -66,6 +67,41 @@ func openLedger(cfg config.Config) (ledger.Store, string, error) {
 	return l, "file", err
 }
 
+// openEvidence stores screenshots in Postgres next to the ledger when the
+// ledger is in Postgres (deleted by the retention job), otherwise in a
+// directory that the agent sweeps itself.
+func openEvidence(cfg config.Config, dir string, log *slog.Logger) (evidence.Store, string, func(), error) {
+	if cfg.LedgerDatabaseURL != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		p, err := evidence.OpenPostgres(ctx, cfg.LedgerDatabaseURL)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return p, "postgres", p.Close, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, "", nil, err
+	}
+	d := evidence.Dir{Root: dir}
+	stop := make(chan struct{})
+	go func() {
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			if n, err := d.Sweep(cfg.EvidenceRetention); err != nil || n > 0 {
+				log.Info("evidence swept", "deleted", n, "err", err)
+			}
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return d, "directory", func() { close(stop) }, nil
+}
+
 func browserOptions(cfg config.Config, evidenceDir string) executor.Options {
 	if cfg.MCPTransport == "proxy" {
 		return executor.Options{ProxyURL: cfg.MCPProxyURL, ProxyAPIKey: cfg.MCPProxyAPIKey, ToolTimeout: cfg.ToolTimeout}
@@ -90,9 +126,11 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(evidenceDir, 0o700); err != nil {
+	ev, evidenceKind, closeEvidence, err := openEvidence(cfg, evidenceDir, log)
+	if err != nil {
 		return err
 	}
+	defer closeEvidence()
 	led, ledgerKind, err := openLedger(cfg)
 	if err != nil {
 		return err
@@ -128,7 +166,7 @@ func run(log *slog.Logger) error {
 		MaxToolOutputChars: cfg.MaxToolOutputChars,
 		MaxWallTime:        cfg.MaxWallTime,
 		MaxHistory:         cfg.MaxHistory,
-		EvidenceDir:        evidenceDir,
+		Evidence:           ev,
 		KillSwitchFile:     cfg.KillSwitchFile,
 		ApprovalTTL:        cfg.ApprovalTTL,
 		Env:                cfg.Env,
@@ -157,7 +195,7 @@ func run(log *slog.Logger) error {
 	srv := &http.Server{
 		Addr: ":" + cfg.Port,
 		Handler: (&httpapi.Server{
-			Harness: h, Sessions: sessions, Ledger: led, Mode: cfg.Mode, Version: cfg.AgentVersion,
+			Harness: h, Sessions: sessions, Ledger: led, Evidence: ev, Mode: cfg.Mode, Version: cfg.AgentVersion,
 			Policy: rules.SHA256[:12], PolicySource: rules.Source,
 			RequireUser: cfg.RequireUser, IdentityHeader: cfg.IdentityHeader, Log: log,
 		}).Handler(),
@@ -172,7 +210,7 @@ func run(log *slog.Logger) error {
 	log.Info("agent listening", "port", cfg.Port, "mode", cfg.Mode, "tier", cfg.Tier,
 		"allowed_domains", cfg.AllowedDomains, "model", cfg.LLMModel, "llm_via_provider", cfg.LLMProviderKey != "",
 		"tracing", tracing, "trace_content", tcfg.TraceContent, "mcp_transport", cfg.MCPTransport,
-		"ledger", ledgerKind, "policy", rules.Source, "policy_sha256", rules.SHA256, "policy_rules", rules.Len())
+		"ledger", ledgerKind, "evidence", evidenceKind, "policy", rules.Source, "policy_sha256", rules.SHA256, "policy_rules", rules.Len())
 
 	select {
 	case err := <-errc:

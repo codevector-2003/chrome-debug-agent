@@ -49,8 +49,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, "ledger verification FAILED:", err)
 			os.Exit(1)
 		}
-		fmt.Printf("ledger OK: %d records in %d sessions, %d anchors checked, %d sessions removed by retention\n",
-			rep.Records, rep.Sessions, rep.Anchors, rep.Checkpoints)
+		fmt.Printf("ledger OK: %d records in %d sessions, %d anchors checked, %d evidence images match the ledger, %d sessions removed by retention\n",
+			rep.Records, rep.Sessions, rep.Anchors, rep.Evidence, rep.Checkpoints)
 		return
 	}
 	if err := ledger.Verify(target); err != nil {

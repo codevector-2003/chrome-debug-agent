@@ -114,7 +114,7 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 | OpenTelemetry traces to Agent Manager: turn, model-call and tool spans with governance attributes and `action_id` | Built ([Tracing](#tracing)) |
 | Click-target inspection: hit test for overlays, hidden and transparent targets, visible text vs accessible name, form submission | Built ([Governing clicks](#governing-clicks)) |
 | Postgres ledger: insert-only role, triggers against change, per-session chains, anchors, retention with checkpoints | Built ([Postgres ledger](#postgres-ledger)) |
-| Evidence object store with a 7-day lifecycle | Not built (evidence stays on the pod volume) |
+| Evidence: WebP screenshots in Postgres next to the ledger, 7-day retention, verified against the ledger | Built ([Evidence](#evidence)) |
 | Approvals: pause on `ask`, approve or deny in chat or by API, re-check on resume, expiry | Built ([Human approval](#human-approval)) |
 | Egress proxy deployment and NetworkPolicy | Step 5 |
 | LangGraphGo in `graph/` | Deferred: the harness owns the loop; add only if it earns its place |
@@ -529,6 +529,7 @@ start in production without it. Set it up once:
 
 ```bash
 psql "$ADMIN_DATABASE_URL" -f migrations/001_ledger.sql
+psql "$ADMIN_DATABASE_URL" -f migrations/002_evidence.sql
 psql "$ADMIN_DATABASE_URL" -c "CREATE ROLE chrome_agent LOGIN PASSWORD '...' IN ROLE ledger_writer"
 psql "$ADMIN_DATABASE_URL" -c "CREATE ROLE chrome_agent_retention LOGIN PASSWORD '...' IN ROLE ledger_retention"
 ```
@@ -575,13 +576,28 @@ query strings often hold tokens or email addresses.
 
 ### Evidence
 
-Screenshots and snapshots go to an object store with a **7-day lifecycle rule**
-configured on the bucket, so deletion does not depend on the agent. The ledger keeps
-their hashes after they are gone. Spans respect `AMP_TRACE_CONTENT=false` and then
-omit prompt and page text.
+Screenshots are taken before and after each action that can change the page, and
+when an approval is requested. They are WebP at quality 70, at most 1280 px wide:
+about 30 KB for a full page against about 105 KB as PNG.
 
-Capturing before and after evidence adds roughly 0.5–1 s per action; this is included
-in the latency budget.
+- **Production:** stored in the `ledger_evidence` table next to the ledger
+  ([`migrations/002_evidence.sql`](migrations/002_evidence.sql)), whenever
+  `LEDGER_DATABASE_URL` is set. Same protections as the ledger: the agent can only add
+  and read evidence, triggers refuse changes and early deletion even by the owner, and
+  `ledger-retention` deletes images older than `EVIDENCE_RETENTION` (7 days) while the
+  ledger keeps their hashes for 90 days.
+- **Verification:** `ledger-verify` checks that every stored image still matches its
+  sha256 and that the sha256 is the one recorded in the ledger for that action, so a
+  swapped image is caught even if its stored hash was updated too.
+- **Development:** without Postgres, images go to `EVIDENCE_DIR` and the agent deletes
+  files older than `EVIDENCE_RETENTION` itself.
+- **Reading it:** `GET /sessions/{id}/evidence` lists a session's images and
+  `GET /sessions/{id}/evidence/{action_id}/{kind}` returns one (`before`, `after` or
+  `approval`), for the session's owner only.
+
+At 500 actions a day, a week of evidence is roughly 150–200 MB. If it outgrows
+Postgres, the [`evidence.Store`](internal/evidence/evidence.go) interface can be backed
+by an S3-compatible store without touching the rest of the agent.
 
 ### Span tree
 
@@ -644,6 +660,8 @@ A hijacked model can only propose actions; the deterministic policy still decide
 | `GET /health` | `{status, version, chrome}` | Unauthenticated |
 | `POST /approvals/{action_id}` | `{decision: approve\|deny}` | Session owner |
 | `GET /approvals/{action_id}/screenshot` | Page when approval was requested | Session owner |
+| `GET /sessions/{id}/evidence` | List of a session's screenshots | Session owner |
+| `GET /sessions/{id}/evidence/{action_id}/{kind}` | One screenshot (`before`, `after`, `approval`) | Session owner |
 | `POST /sessions/{id}/kill` | Stop one session | Session owner or admin |
 | `GET /sessions/{id}/ledger` | Ledger rows for a session | Session owner or admin |
 | `POST /admin/kill-switch` | Set or clear the global kill flag | Admin |
@@ -685,11 +703,12 @@ combination.
 | `LEDGER_DATABASE_URL` | — (file ledger) | required | Postgres, a `ledger_writer` login; see [Postgres ledger](#postgres-ledger) |
 | `ANCHOR_DATABASE_URL` / `ANCHOR_INTERVAL` | same database / `5m` | a separate database is stronger | Where chain heads are anchored, and how often |
 | `LEDGER_PATH` | `./data/ledger.jsonl` | unused | File ledger for local development |
-| `EVIDENCE_DIR` | `./data/evidence` | on a volume | Replaced by `EVIDENCE_BUCKET` in step 3 |
+| `EVIDENCE_DIR` | `./data/evidence` | unused | Evidence folder for local development (swept by the agent) |
+| `EVIDENCE_RETENTION` | `168h` | same | How long screenshots are kept (the folder sweep, and `ledger-retention` in Postgres) |
 | `KILL_SWITCH_FILE` | — | e.g. a ConfigMap file | If the file exists, every action is denied |
 | `AGENT_VERSION` | `dev` | release | Echoed in `/health` and chat responses |
 
-Planned: `EVIDENCE_BUCKET` (object store for evidence).
+Planned: an S3-compatible evidence store, if evidence outgrows Postgres.
 
 Tracing (set by Agent Manager): `AMP_OTEL_ENDPOINT` and `AMP_AGENT_API_KEY` turn
 tracing on; without them it is off. `AMP_TRACE_CONTENT=false` keeps prompts, replies

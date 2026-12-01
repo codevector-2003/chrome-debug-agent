@@ -17,7 +17,6 @@
 package harness
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -29,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
@@ -109,7 +109,7 @@ func TestApprovalE2E(t *testing.T) {
 	ttl := 3 * time.Second
 	h := New(Config{
 		MaxSteps: 10, MaxClicks: 5, MaxHighRisk: 2, MaxToolOutputChars: 8000, ApprovalTTL: ttl,
-		MaxWallTime: 3 * time.Minute, MaxHistory: 200, EvidenceDir: filepath.Join(dir, "evidence"), Env: "test",
+		MaxWallTime: 3 * time.Minute, MaxHistory: 200, Evidence: evidence.Dir{Root: filepath.Join(dir, "evidence")}, Env: "test",
 		Browser: executor.Options{Command: cmd, ToolTimeout: 60 * time.Second},
 	}, model, &policy.Engine{Allowed: []string{"example.com"}, Resolver: policy.DefaultResolver}, led,
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -143,8 +143,8 @@ func TestApprovalE2E(t *testing.T) {
 			t.Errorf("card is missing %q:\n%s", want, reply)
 		}
 	}
-	if !bytes.HasPrefix(ap.Screenshot, []byte("\x89PNG")) {
-		t.Error("approval should carry a PNG screenshot of the page")
+	if !isWebP(ap.Screenshot) || ap.ScreenshotMIME != "image/webp" {
+		t.Errorf("approval should carry a WebP screenshot of the page, got %q", ap.ScreenshotMIME)
 	}
 	if s.Clicks != 0 {
 		t.Fatal("nothing may run before approval")
@@ -221,7 +221,7 @@ func TestApprovalE2E(t *testing.T) {
 	if err := ledger.Verify(ledgerPath); err != nil {
 		t.Fatal(err)
 	}
-	shot, _ := filepath.Glob(filepath.Join(dir, "evidence", s.ID, "*-approval.png"))
+	shot, _ := filepath.Glob(filepath.Join(dir, "evidence", s.ID, "*-approval.webp"))
 	if len(shot) != 4 {
 		t.Errorf("want 4 approval screenshots saved as evidence, got %d", len(shot))
 	}
@@ -251,4 +251,9 @@ func TestPendingApprovalExpiresOnRestart(t *testing.T) {
 	if got["a1"] != ledger.Expired || got["a2"] != ledger.OutcomeUnknown || len(got) != 2 {
 		t.Fatalf("recovery records: %v", got)
 	}
+}
+
+// isWebP reports whether b is a WebP image (RIFF....WEBP).
+func isWebP(b []byte) bool {
+	return len(b) > 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP"
 }

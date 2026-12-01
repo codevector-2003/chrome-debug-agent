@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
@@ -124,7 +125,7 @@ func TestE2E(t *testing.T) {
 
 	h := New(Config{
 		MaxSteps: 10, MaxClicks: 5, MaxHighRisk: 2, MaxToolOutputChars: 8000,
-		MaxWallTime: 3 * time.Minute, MaxHistory: 60, EvidenceDir: filepath.Join(dir, "evidence"),
+		MaxWallTime: 3 * time.Minute, MaxHistory: 60, Evidence: evidence.Dir{Root: filepath.Join(dir, "evidence")},
 		Env: "test", Browser: executor.Options{Command: cmd, FilesystemRoot: filepath.Join(dir, "evidence"),
 			ToolTimeout: 60 * time.Second},
 	}, model, &policy.Engine{Allowed: []string{"example.com"}, Resolver: policy.DefaultResolver}, led,

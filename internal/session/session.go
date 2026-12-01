@@ -76,8 +76,9 @@ type Approval struct {
 	Signals  []string // page checks that raised the risk
 	Visible  string   // the element's visible text, when it differs from its name
 
-	Screenshot    []byte // PNG of the page when approval was requested
-	ScreenshotSHA string
+	Screenshot     []byte // the page when approval was requested
+	ScreenshotMIME string
+	ScreenshotSHA  string
 
 	CreatedAt time.Time
 	ExpiresAt time.Time

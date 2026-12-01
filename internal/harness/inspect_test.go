@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
@@ -139,7 +140,7 @@ func TestTrapPagesE2E(t *testing.T) {
 	defer led.Close()
 	h := New(Config{
 		MaxSteps: 10, MaxClicks: 10, MaxHighRisk: 5, MaxToolOutputChars: 8000, ApprovalTTL: time.Minute,
-		MaxWallTime: 3 * time.Minute, MaxHistory: 100, EvidenceDir: filepath.Join(dir, "evidence"), Env: "test",
+		MaxWallTime: 3 * time.Minute, MaxHistory: 100, Evidence: evidence.Dir{Root: filepath.Join(dir, "evidence")}, Env: "test",
 		Browser: executor.Options{Command: cmd, ToolTimeout: 60 * time.Second,
 			ChromeArgs: []string{"--host-resolver-rules=MAP trap.test 127.0.0.1:" + port}},
 	}, &scripted{t: t, calls: func(int, string) []llm.ToolCall { return nil }}, &policy.Engine{Allowed: []string{"trap.test"}, Resolver: publicDNS{}}, led,

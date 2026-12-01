@@ -22,19 +22,17 @@ package harness
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/llm"
@@ -47,15 +45,15 @@ import (
 
 // Config holds the harness limits and identity labels.
 type Config struct {
-	MaxSteps           int           // tool-call rounds per chat turn
-	MaxClicks          int           // per session
-	MaxHighRisk        int           // per session
-	MaxToolOutputChars int           // per tool result sent to the model
-	MaxWallTime        time.Duration // per chat turn
-	MaxHistory         int           // messages kept per session
-	EvidenceDir        string
-	KillSwitchFile     string        // if this file exists, every action is denied
-	ApprovalTTL        time.Duration // how long a pending approval waits for a decision
+	MaxSteps           int            // tool-call rounds per chat turn
+	MaxClicks          int            // per session
+	MaxHighRisk        int            // per session
+	MaxToolOutputChars int            // per tool result sent to the model
+	MaxWallTime        time.Duration  // per chat turn
+	MaxHistory         int            // messages kept per session
+	Evidence           evidence.Store // nil: no screenshots are kept
+	KillSwitchFile     string         // if this file exists, every action is denied
+	ApprovalTTL        time.Duration  // how long a pending approval waits for a decision
 	Env                string
 	AgentID            string
 	Model              string // recorded on model-call spans
@@ -403,18 +401,18 @@ func (h *Harness) govern(ctx context.Context, s *session.Session, tc llm.ToolCal
 
 	// 3. Run.
 	start := time.Now()
-	text, evidence, err := h.run(ctx, s, actionID, name, args, el, spec)
+	text, shots, err := h.run(ctx, s, actionID, name, args, el, spec)
 	dur := time.Since(start)
 	var blocked errBlocked
 	if errors.As(err, &blocked) {
-		h.complete(base, "BLOCKED_BY_POLICY", blocked.msg, evidence, dur)
+		h.complete(base, "BLOCKED_BY_POLICY", blocked.msg, shots, dur)
 		return telemetry.StatusBlocked, blocked.msg, nil
 	}
 	if err != nil {
-		h.complete(base, "ERROR", err.Error(), evidence, dur)
+		h.complete(base, "ERROR", err.Error(), shots, dur)
 		return telemetry.StatusError, "ERROR: " + err.Error(), err
 	}
-	h.complete(base, "OK", "", evidence, dur)
+	h.complete(base, "OK", "", shots, dur)
 	return telemetry.StatusSuccess, wrapUntrusted(name, trim(text, h.cfg.MaxToolOutputChars)), nil
 }
 
@@ -507,9 +505,9 @@ func (h *Harness) run(ctx context.Context, s *session.Session, actionID, name st
 		mcpArgs = map[string]any{"pageId": s.PageID}
 	}
 
-	var evidence []string
+	var shots []string
 	if spec.Changes {
-		evidence = append(evidence, h.screenshot(ctx, b, s, actionID, "before")...)
+		shots = append(shots, h.screenshot(ctx, b, s, actionID, evidence.Before)...)
 	}
 
 	tool := name
@@ -518,7 +516,7 @@ func (h *Harness) run(ctx context.Context, s *session.Session, actionID, name st
 	}
 	res, err := b.Call(ctx, tool, mcpArgs)
 	if err != nil {
-		return "", evidence, err
+		return "", shots, err
 	}
 
 	switch name {
@@ -540,15 +538,15 @@ func (h *Harness) run(ctx context.Context, s *session.Session, actionID, name st
 
 	if spec.Changes {
 		if blocked := h.postCheck(ctx, b, s); blocked != "" {
-			evidence = append(evidence, h.screenshot(ctx, b, s, actionID, "after")...)
-			return "", evidence, errBlocked{blocked}
+			shots = append(shots, h.screenshot(ctx, b, s, actionID, evidence.After)...)
+			return "", shots, errBlocked{blocked}
 		}
-		evidence = append(evidence, h.screenshot(ctx, b, s, actionID, "after")...)
+		shots = append(shots, h.screenshot(ctx, b, s, actionID, evidence.After)...)
 	}
 	if res.IsError {
-		return "", evidence, errors.New(trim(res.Text, 500))
+		return "", shots, errors.New(trim(res.Text, 500))
 	}
-	return res.Text, evidence, nil
+	return res.Text, shots, nil
 }
 
 func (h *Harness) browser(ctx context.Context, s *session.Session) (*executor.Browser, error) {
@@ -620,33 +618,33 @@ func (h *Harness) postCheck(ctx context.Context, b *executor.Browser, s *session
 		v.RuleID, v.Reason)
 }
 
-// screenshot saves a screenshot under the evidence directory and returns its
-// sha256. Evidence failures are logged but do not stop the action; only the
-// ledger is fail-closed.
-func (h *Harness) screenshot(ctx context.Context, b *executor.Browser, s *session.Session, actionID, when string) []string {
-	if h.cfg.EvidenceDir == "" {
-		return nil
-	}
-	dir := filepath.Join(h.cfg.EvidenceDir, s.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		h.log.Warn("evidence dir", "err", err)
+// screenshotArgs asks for WebP: about a quarter of the size of PNG, which
+// keeps a week of evidence small enough for Postgres.
+func screenshotArgs(pageID int) map[string]any {
+	return map[string]any{"pageId": pageID, "format": "webp", "quality": 70}
+}
+
+// screenshot stores a screenshot as evidence and returns "kind:sha256" for
+// the ledger. Evidence failures are logged but do not stop the action; only
+// the ledger is fail-closed.
+func (h *Harness) screenshot(ctx context.Context, b *executor.Browser, s *session.Session, actionID, kind string) []string {
+	if h.cfg.Evidence == nil {
 		return nil
 	}
 	// The image comes back inline, so this works the same whether the browser
 	// runs locally or behind an MCP proxy.
-	res, err := b.Call(ctx, "take_screenshot", map[string]any{"pageId": s.PageID, "format": "png"})
+	res, err := b.Call(ctx, "take_screenshot", screenshotArgs(s.PageID))
 	if err != nil || res.IsError || len(res.Images) == 0 {
 		h.log.Warn("evidence screenshot failed", "action", actionID, "err", err, "is_error", res.IsError)
 		return nil
 	}
-	data := res.Images[0].Data
-	path := filepath.Join(dir, actionID+"-"+when+".png")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		h.log.Warn("evidence screenshot not saved", "action", actionID, "err", err)
+	img := res.Images[0]
+	sum, err := h.cfg.Evidence.Put(ctx, evidence.Item{SessionID: s.ID, ActionID: actionID, Kind: kind, MIME: img.MIMEType, Data: img.Data})
+	if err != nil {
+		h.log.Warn("evidence not stored", "action", actionID, "err", err)
 		return nil
 	}
-	sum := sha256.Sum256(data)
-	return []string{when + ":" + hex.EncodeToString(sum[:])}
+	return []string{kind + ":" + sum}
 }
 
 func describe(el snapshot.Element) string {

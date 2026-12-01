@@ -100,10 +100,31 @@ paths:
         - { name: action_id, in: path, required: true, schema: { type: string } }
       responses:
         "200":
-          description: PNG screenshot
+          description: Screenshot (WebP)
           content:
-            image/png: {}
+            image/webp: {}
         "404": { description: No pending action or no screenshot }
+  /sessions/{id}/evidence:
+    get:
+      summary: List a session's screenshots (kept for EVIDENCE_RETENTION)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Evidence entries with kind, MIME type, size, sha256 and URL }
+        "404": { description: Session not found or not owned by the caller }
+  /sessions/{id}/evidence/{action_id}/{kind}:
+    get:
+      summary: One screenshot
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: action_id, in: path, required: true, schema: { type: string } }
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [before, after, approval] } }
+      responses:
+        "200":
+          description: The image; X-Evidence-SHA256 carries its hash
+          content:
+            image/webp: {}
+        "404": { description: Not found, not owned, or past retention }
   /sessions/{id}/ledger:
     get:
       summary: Read the audit ledger of one session

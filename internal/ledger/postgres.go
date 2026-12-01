@@ -267,7 +267,38 @@ func (p *Postgres) closePools() {
 
 // VerifyReport summarises a Postgres verification.
 type VerifyReport struct {
-	Records, Sessions, Anchors, Checkpoints int
+	Records, Sessions, Anchors, Checkpoints, Evidence int
+}
+
+// verifyEvidence checks that every stored image still matches its sha256 and
+// that the hash is the one recorded in the ledger for that action. Skipped if
+// the evidence table does not exist.
+func verifyEvidence(ctx context.Context, db *pgx.Conn, refs map[string]bool, rep *VerifyReport) error {
+	var exists bool
+	if err := db.QueryRow(ctx, "SELECT to_regclass('ledger_evidence') IS NOT NULL").Scan(&exists); err != nil || !exists {
+		return err
+	}
+	rows, err := db.Query(ctx, `SELECT session_id, action_id, kind, sha256, encode(sha256(data), 'hex') = sha256
+		FROM ledger_evidence ORDER BY time`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sessionID, actionID, kind, sum string
+		var intact bool
+		if err := rows.Scan(&sessionID, &actionID, &kind, &sum, &intact); err != nil {
+			return err
+		}
+		rep.Evidence++
+		if !intact {
+			return fmt.Errorf("evidence %s/%s/%s: the image no longer matches its sha256 (it was replaced)", sessionID, actionID, kind)
+		}
+		if !refs[sessionID+"/"+actionID+"/"+kind+":"+sum] {
+			return fmt.Errorf("evidence %s/%s/%s: its sha256 is not the one recorded in the ledger for that action", sessionID, actionID, kind)
+		}
+	}
+	return rows.Err()
 }
 
 // VerifyPostgres checks every session chain, every line's hash, and that
@@ -294,6 +325,7 @@ func VerifyPostgres(ctx context.Context, url, anchorURL string) (VerifyReport, e
 	}
 	last := map[string]string{}
 	known := map[string]map[string]bool{} // session -> hashes in its chain
+	refs := map[string]bool{}             // "session/action/kind:sha256" from ledger records
 	for rows.Next() {
 		var seq int64
 		var sessionID, prevHash, hash, line string
@@ -318,6 +350,9 @@ func VerifyPostgres(ctx context.Context, url, anchorURL string) (VerifyReport, e
 		if got, ok := lineHash([]byte(line), hash); !ok || got != hash {
 			rows.Close()
 			return rep, fmt.Errorf("seq %d: hash mismatch (the record was edited)", seq)
+		}
+		for _, e := range r.Evidence {
+			refs[sessionID+"/"+r.ActionID+"/"+e] = true
 		}
 		last[sessionID] = hash
 		if known[sessionID] == nil {
@@ -347,6 +382,10 @@ func VerifyPostgres(ctx context.Context, url, anchorURL string) (VerifyReport, e
 		rep.Checkpoints++
 	}
 	crows.Close()
+
+	if err := verifyEvidence(ctx, db, refs, &rep); err != nil {
+		return rep, err
+	}
 
 	arows, err := adb.Query(ctx, "SELECT id, heads FROM ledger_anchors ORDER BY id")
 	if err != nil {

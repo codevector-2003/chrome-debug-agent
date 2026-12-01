@@ -14,8 +14,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Command ledger-retention removes ledger sessions older than the retention
-// period, leaving a checkpoint for each. Run it on a schedule with a
+// Command ledger-retention removes evidence images older than
+// EVIDENCE_RETENTION (7 days) and ledger sessions older than LEDGER_RETENTION
+// (90 days), leaving a checkpoint for each session. Run it on a schedule with a
 // ledger_retention login, never with the agent's credentials.
 package main
 
@@ -25,6 +26,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
 )
 
@@ -45,6 +47,22 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
+	evidenceKeep := 7 * 24 * time.Hour
+	if v := os.Getenv("EVIDENCE_RETENTION"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < time.Hour {
+			fmt.Fprintln(os.Stderr, "EVIDENCE_RETENTION must be a duration of at least 1h, for example 168h (7 days)")
+			os.Exit(2)
+		}
+		evidenceKeep = d
+	}
+	// Evidence first: images are kept for much less time than the ledger.
+	n, err := evidence.Retain(ctx, url, evidenceKeep)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "evidence retention failed:", err)
+		os.Exit(1)
+	}
+	fmt.Printf("removed %d evidence images older than %s\n", n, evidenceKeep)
 	rep, err := ledger.Retain(ctx, url, keep)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "retention failed:", err)
