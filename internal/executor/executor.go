@@ -81,13 +81,37 @@ func (o Options) Flags() []string {
 		"--viewport=1280x800",
 		"--screenshotMaxWidth=1280",
 		"--chromeArg=--disable-quic",
+		// No traffic of Chrome's own (updates, sync, pings, safe browsing
+		// lookups): only the page's requests leave the browser.
+		"--chromeArg=--disable-background-networking",
+		"--chromeArg=--disable-component-update",
+		"--chromeArg=--disable-sync",
+		"--chromeArg=--disable-domain-reliability",
+		"--chromeArg=--disable-client-side-phishing-detection",
+		"--chromeArg=--no-pings",
+		"--chromeArg=--disable-features=NetworkTimeServiceQuerying,OptimizationHints,Translate,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater",
+		// Chrome's own Google service calls (account checks, component
+		// updates) ignore the flags above. Pointing them at 0.0.0.0 sends
+		// them to the egress proxy, which refuses them; the harness leaves
+		// them out of what it reports to the model. Verified quiet with
+		// Debian Chromium; branded Google Chrome still makes a few calls.
+		"--chromeArg=--gaia-url=http://0.0.0.0",
+		"--chromeArg=--google-apis-url=http://0.0.0.0",
+		"--chromeArg=--lso-url=http://0.0.0.0",
+		"--chromeArg=--google-base-url=http://0.0.0.0",
+		"--chromeArg=--variations-server-url=http://0.0.0.0",
+		"--chromeArg=--component-updater=url-source=http://0.0.0.0",
 		"--chromeArg=--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 	)
 	if o.ChromePath != "" {
 		a = append(a, "--executablePath="+o.ChromePath)
 	}
 	if o.ProxyServer != "" {
-		a = append(a, "--proxyServer="+o.ProxyServer)
+		// Chrome bypasses any proxy for loopback and link-local addresses,
+		// which include the cloud metadata address 169.254.169.254.
+		// "<-loopback>" removes that built-in bypass, so those requests go to
+		// the egress proxy too, and are refused there.
+		a = append(a, "--proxyServer="+o.ProxyServer, "--chromeArg=--proxy-bypass-list=<-loopback>")
 	}
 	if o.FilesystemRoot != "" {
 		a = append(a, "--filesystemRoot="+o.FilesystemRoot)

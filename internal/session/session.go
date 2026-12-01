@@ -38,6 +38,7 @@ type Session struct {
 	ID   string
 	User string
 	Mode policy.Mode
+	Slot int // egress proxy slot: its Chrome uses proxy port base+Slot
 
 	busy sync.Mutex // held for the duration of one chat turn
 
@@ -52,6 +53,10 @@ type Session struct {
 
 	Clicks   int
 	HighRisk int
+
+	// EgressSeen is the time of the last egress block already reported to
+	// the model, so no block is reported twice.
+	EgressSeen time.Time
 
 	mu       sync.Mutex        // guards the fields below
 	pending  *Approval         // an action waiting for the user's decision
@@ -185,9 +190,23 @@ func (m *Manager) Create(user string, mode policy.Mode) (*Session, error) {
 	if len(m.sessions) >= m.max {
 		return nil, ErrFull
 	}
-	s := &Session{ID: newID(), User: user, Mode: mode, PageID: 1, lastUsed: time.Now()}
+	s := &Session{ID: newID(), User: user, Mode: mode, PageID: 1, lastUsed: time.Now(), Slot: m.freeSlot()}
 	m.sessions[s.ID] = s
 	return s, nil
+}
+
+// freeSlot returns the lowest slot no live session uses. There are at most
+// max sessions, so slots run from 0 to max-1. Called with m.mu held.
+func (m *Manager) freeSlot() int {
+	used := map[int]bool{}
+	for _, s := range m.sessions {
+		used[s.Slot] = true
+	}
+	for i := 0; ; i++ {
+		if !used[i] {
+			return i
+		}
+	}
 }
 
 // Get returns the session if it exists and belongs to user. A session owned

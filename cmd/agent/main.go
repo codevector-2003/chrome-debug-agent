@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/config"
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/egress"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/harness"
@@ -102,6 +103,13 @@ func openEvidence(cfg config.Config, dir string, log *slog.Logger) (evidence.Sto
 	return d, "directory", func() { close(stop) }, nil
 }
 
+func egressClient(cfg config.Config) *egress.Client {
+	if cfg.EgressAdminURL == "" {
+		return nil
+	}
+	return &egress.Client{AdminURL: cfg.EgressAdminURL, Token: cfg.EgressAdminToken}
+}
+
 func browserOptions(cfg config.Config, evidenceDir string) executor.Options {
 	if cfg.MCPTransport == "proxy" {
 		return executor.Options{ProxyURL: cfg.MCPProxyURL, ProxyAPIKey: cfg.MCPProxyAPIKey, ToolTimeout: cfg.ToolTimeout}
@@ -109,7 +117,6 @@ func browserOptions(cfg config.Config, evidenceDir string) executor.Options {
 	return executor.Options{
 		Command:        cfg.MCPCommand,
 		ChromePath:     cfg.ChromePath,
-		ProxyServer:    cfg.ProxyServer,
 		ChromeArgs:     cfg.ChromeArgs,
 		FilesystemRoot: evidenceDir,
 		ToolTimeout:    cfg.ToolTimeout,
@@ -172,6 +179,8 @@ func run(log *slog.Logger) error {
 		Env:                cfg.Env,
 		AgentID:            cfg.AgentID,
 		Model:              cfg.LLMModel,
+		EgressURL:          cfg.ProxyServer,
+		Egress:             egressClient(cfg),
 		Tracer:             telemetry.New(tcfg.TraceContent),
 		Browser:            browserOptions(cfg, evidenceDir),
 	}, model, engine, led, log)

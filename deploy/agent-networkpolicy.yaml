@@ -1,0 +1,47 @@
+# Restricts the agent pod (and the mcp-bridge, if used) so Chrome can reach the
+# web only through the egress proxy. The pods' own traffic is limited to the
+# services they need.
+#
+# Label the agent and mcp-bridge pods:
+#   chrome-debug-agent/egress-client: "true"
+# and adjust the selectors marked ADJUST to your cluster: how your AI Gateway,
+# Agent Manager OTel endpoint and Postgres are labelled and in which
+# namespaces they run.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: chrome-debug-agent-egress
+spec:
+  podSelector:
+    matchLabels: { chrome-debug-agent/egress-client: "true" }
+  policyTypes: [Egress]
+  egress:
+    # The egress proxy: slot ports and admin API.
+    - to:
+        - podSelector:
+            matchLabels: { app: chrome-egress-proxy }
+      ports:
+        - { protocol: TCP, port: 3128, endPort: 3191 }
+        - { protocol: TCP, port: 3199 }
+    # DNS, so the pod can find the services below.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # ADJUST: the environment's API Platform / AI Gateway (LLM calls, MCP proxy).
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: default-default }
+    # ADJUST: Agent Manager's OTel endpoint (AMP_OTEL_ENDPOINT).
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: openchoreo-observability-plane }
+    # ADJUST: the ledger's Postgres.
+    - to:
+        - podSelector:
+            matchLabels: { app: chrome-agent-postgres }
+      ports:
+        - { protocol: TCP, port: 5432 }

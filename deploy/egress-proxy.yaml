@@ -1,0 +1,101 @@
+# egress-proxy: every connection Chrome makes goes through it. It resolves
+# each host itself, refuses non-public addresses and numeric-IP tricks, and
+# dials exactly the address it checked.
+#
+# One port per session slot (3128 + slot) so blocked requests can be reported
+# to the session that made them; the admin API (3199) serves those reports to
+# the agent. Keep EGRESS_SLOTS >= the agent's MAX_SESSIONS.
+#
+#   kubectl create secret generic chrome-egress-admin --from-literal=token="$(openssl rand -hex 32)"
+#   kubectl apply -f deploy/egress-proxy.yaml
+#
+# Agent settings: EGRESS_PROXY_URL=http://chrome-egress-proxy:3128
+#                 EGRESS_ADMIN_URL=http://chrome-egress-proxy:3199
+#                 EGRESS_ADMIN_TOKEN from the same secret
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chrome-egress-proxy
+  labels: { app: chrome-egress-proxy }
+spec:
+  replicas: 1 # blocked-request reports are kept in memory
+  selector:
+    matchLabels: { app: chrome-egress-proxy }
+  template:
+    metadata:
+      labels: { app: chrome-egress-proxy }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10014
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: proxy
+          image: chrome-debug-agent:dev # replace with your registry image
+          command: ["/usr/local/bin/egress-proxy"]
+          env:
+            - { name: ENVIRONMENT_TIER, value: "production" }
+            - { name: EGRESS_BASE_PORT, value: "3128" }
+            - { name: EGRESS_SLOTS, value: "3" }
+            - { name: EGRESS_ADMIN_PORT, value: "3199" }
+            - { name: EGRESS_ALLOWED_PORTS, value: "80,443" }
+            - name: EGRESS_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: { name: chrome-egress-admin, key: token }
+          ports:
+            - { name: slot-0, containerPort: 3128 }
+            - { name: slot-1, containerPort: 3129 }
+            - { name: slot-2, containerPort: 3130 }
+            - { name: admin, containerPort: 3199 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: admin }
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chrome-egress-proxy
+spec:
+  selector: { app: chrome-egress-proxy }
+  ports:
+    - { name: slot-0, port: 3128, targetPort: slot-0 }
+    - { name: slot-1, port: 3129, targetPort: slot-1 }
+    - { name: slot-2, port: 3130, targetPort: slot-2 }
+    - { name: admin, port: 3199, targetPort: admin }
+---
+# The proxy accepts connections only from the agent and the mcp-bridge, and
+# may reach only the public internet (and DNS). The private ranges are
+# excluded here as well as in the proxy's own checks.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: chrome-egress-proxy
+spec:
+  podSelector:
+    matchLabels: { app: chrome-egress-proxy }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { chrome-debug-agent/egress-client: "true" }
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+      ports:
+        - { protocol: TCP, port: 80 }
+        - { protocol: TCP, port: 443 }
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }

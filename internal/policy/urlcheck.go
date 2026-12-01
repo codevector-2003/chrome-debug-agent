@@ -126,43 +126,84 @@ func CheckURL(ctx context.Context, r Resolver, allowed []string, raw string) URL
 		return urlDeny("hard-userinfo", "URLs with user:password@ are not allowed")
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if host == "" {
-		return urlDeny("hard-url-invalid", "the URL has no host")
+	if rule, reason := staticHost(host); rule != "" {
+		return urlDeny(rule, reason)
 	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".internal") ||
-		strings.HasSuffix(host, ".local") {
-		return urlDeny("hard-private-host", "local and internal host names are never allowed")
-	}
-
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if BlockedIP(ip) {
-			return urlDeny("hard-private-ip", "private, loopback, link-local and metadata addresses are never allowed")
-		}
-	} else if nonCanonicalIPv4(host) {
-		return urlDeny("hard-numeric-host", "IP addresses written in decimal, octal or hex are not allowed")
-	}
-
 	if paymentHost(host) {
 		return urlDeny("hard-payment-domain", "payment and checkout sites are never opened")
 	}
 	if !MatchesDomain(host, allowed) {
 		return urlDeny("deny-domain-not-allowed", "the host is not in ALLOWED_DOMAINS")
 	}
-
-	if _, err := netip.ParseAddr(host); err != nil {
-		lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		addrs, err := r.LookupNetIP(lctx, "ip", host)
-		if err != nil || len(addrs) == 0 {
-			return urlDeny("hard-dns-failed", "the host name could not be resolved")
-		}
-		for _, a := range addrs {
-			if BlockedIP(a) {
-				return urlDeny("hard-private-ip", "the host resolves to a private or reserved address")
-			}
-		}
+	if _, rule, reason := resolvePublic(ctx, r, host); rule != "" {
+		return urlDeny(rule, reason)
 	}
 	return URLVerdict{OK: true, Host: host}
+}
+
+// HostVerdict is the result of checking a host the browser connects to.
+type HostVerdict struct {
+	OK     bool
+	Addrs  []netip.Addr // the public addresses to connect to
+	RuleID string
+	Reason string
+}
+
+// CheckHost decides whether a connection to host may be made, and returns
+// the addresses to dial. It applies the hard network rules only: no local or
+// internal names, no numeric-IP tricks, and only public addresses. The egress
+// proxy uses it for every connection Chrome makes, including sub-resources
+// and redirects; the navigation allowlist stays in the harness.
+func CheckHost(ctx context.Context, r Resolver, host string) HostVerdict {
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if rule, reason := staticHost(host); rule != "" {
+		return HostVerdict{RuleID: rule, Reason: reason}
+	}
+	addrs, rule, reason := resolvePublic(ctx, r, host)
+	if rule != "" {
+		return HostVerdict{RuleID: rule, Reason: reason}
+	}
+	return HostVerdict{OK: true, Addrs: addrs}
+}
+
+// staticHost checks what can be decided from the name alone.
+func staticHost(host string) (rule, reason string) {
+	if host == "" {
+		return "hard-url-invalid", "the URL has no host"
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".local") {
+		return "hard-private-host", "local and internal host names are never allowed"
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if BlockedIP(ip) {
+			return "hard-private-ip", "private, loopback, link-local and metadata addresses are never allowed"
+		}
+	} else if nonCanonicalIPv4(host) {
+		return "hard-numeric-host", "IP addresses written in decimal, octal or hex are not allowed"
+	}
+	return "", ""
+}
+
+// resolvePublic resolves host and fails if any answer is not public: a name
+// that resolves to both a public and a private address is refused.
+func resolvePublic(ctx context.Context, r Resolver, host string) ([]netip.Addr, string, string) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip.Unmap()}, "", ""
+	}
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := r.LookupNetIP(lctx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		return nil, "hard-dns-failed", "the host name could not be resolved"
+	}
+	for i, a := range addrs {
+		if BlockedIP(a) {
+			return nil, "hard-private-ip", "the host resolves to a private or reserved address"
+		}
+		addrs[i] = a.Unmap()
+	}
+	return addrs, "", ""
 }
 
 // DefaultResolver is the system resolver.

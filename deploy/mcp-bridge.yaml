@@ -18,7 +18,7 @@ spec:
     matchLabels: { app: chrome-mcp-bridge }
   template:
     metadata:
-      labels: { app: chrome-mcp-bridge }
+      labels: { app: chrome-mcp-bridge, chrome-debug-agent/egress-client: "true" }
     spec:
       # A real browser loading outside pages: use the gVisor runtime class
       # when the node pool has one (see the isolation tiers docs).
@@ -40,8 +40,10 @@ spec:
             - { name: BRIDGE_SESSION_TIMEOUT, value: "10m" }
             # Never offered, whatever the console allows.
             - { name: BRIDGE_HIDE_TOOLS, value: "type_text,press_key,fill,fill_form,upload_file,drag,take_heapsnapshot,screencast_start,screencast_stop,lighthouse_audit" }
-            # Set once the egress proxy is deployed (build step 5).
-            # - { name: EGRESS_PROXY_URL, value: "http://egress-proxy:3128" }
+            # Chrome reaches the web only through the egress proxy. Bridge
+            # sessions share one slot, so blocked requests are not reported
+            # per session in proxy mode.
+            - { name: EGRESS_PROXY_URL, value: "http://chrome-egress-proxy:3128" }
             - name: BRIDGE_TOKEN
               valueFrom:
                 secretKeyRef: { name: chrome-mcp-bridge, key: token }

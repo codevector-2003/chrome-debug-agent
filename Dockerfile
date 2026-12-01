@@ -5,6 +5,7 @@
 # One image, several programs:
 #   agent             the agent (default entrypoint)
 #   mcp-bridge        chrome-devtools-mcp over streamable HTTP, for proxy mode
+#   egress-proxy      the forward proxy Chrome's traffic goes through
 #   ledger-verify     checks the ledger (file or Postgres)
 #   ledger-retention  removes ledger sessions past retention (Postgres)
 # Run the others with --entrypoint /usr/local/bin/<name>.
@@ -15,7 +16,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN for c in agent mcp-bridge ledger-verify ledger-retention; do \
+RUN for c in agent mcp-bridge egress-proxy ledger-verify ledger-retention; do \
       CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/$c ./cmd/$c || exit 1; \
     done
 
@@ -51,6 +52,6 @@ ENV HOME=/tmp \
     LEDGER_PATH=/app/data/ledger.jsonl \
     EVIDENCE_DIR=/app/data/evidence
 
-# 8000: agent. 8090: mcp-bridge.
-EXPOSE 8000 8090
+# 8000: agent. 8090: mcp-bridge. 3128+: egress proxy slots, 3199: its admin API.
+EXPOSE 8000 8090 3128 3199
 ENTRYPOINT ["/usr/local/bin/agent"]

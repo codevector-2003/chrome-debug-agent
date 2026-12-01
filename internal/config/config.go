@@ -66,6 +66,9 @@ type Config struct {
 	AnchorDatabaseURL string
 	AnchorInterval    time.Duration
 	EvidenceRetention time.Duration
+
+	EgressAdminURL   string
+	EgressAdminToken string
 }
 
 // Load reads the configuration.
@@ -90,6 +93,8 @@ func Load() (Config, error) {
 
 		LedgerDatabaseURL: env("LEDGER_DATABASE_URL", ""),
 		AnchorDatabaseURL: env("ANCHOR_DATABASE_URL", ""),
+		EgressAdminURL:    env("EGRESS_ADMIN_URL", ""),
+		EgressAdminToken:  env("EGRESS_ADMIN_TOKEN", ""),
 	}
 
 	// Browser transport. In proxy mode the agent reaches chrome-devtools-mcp
@@ -185,6 +190,12 @@ func (c Config) validate() error {
 	}
 	if c.Tier == "production" && c.LedgerDatabaseURL == "" {
 		errs = append(errs, errors.New("LEDGER_DATABASE_URL is required in production; the file ledger is for local development"))
+	}
+	if c.Tier == "production" && c.MCPTransport == "local" && c.ProxyServer == "" {
+		errs = append(errs, errors.New("EGRESS_PROXY_URL is required in production: Chrome must reach the web only through the egress proxy"))
+	}
+	if c.EgressAdminURL != "" && c.ProxyServer == "" {
+		errs = append(errs, errors.New("EGRESS_ADMIN_URL is set but EGRESS_PROXY_URL is not"))
 	}
 	if c.Tier == "production" && !c.RequireUser {
 		errs = append(errs, errors.New("REQUIRE_USER cannot be false in production"))

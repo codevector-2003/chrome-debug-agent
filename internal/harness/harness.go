@@ -32,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/egress"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/evidence"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/executor"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
@@ -58,7 +59,12 @@ type Config struct {
 	AgentID            string
 	Model              string // recorded on model-call spans
 	Browser            executor.Options
-	Tracer             *telemetry.Tracer // nil: spans go to the global provider (a no-op unless set up)
+	// EgressURL is the egress proxy's base address; a session's Chrome uses
+	// the port of its slot. Egress reads the proxy's blocked requests so the
+	// model can be told which of its requests the policy refused.
+	EgressURL string
+	Egress    *egress.Client
+	Tracer    *telemetry.Tracer // nil: spans go to the global provider (a no-op unless set up)
 }
 
 // LLM is the model client.
@@ -265,9 +271,64 @@ func (h *Harness) act(ctx context.Context, s *session.Session, tc llm.ToolCall) 
 		}
 	}
 	ctx, span := h.cfg.Tracer.StartAction(ctx, actionID, name, intent, traced)
+	started := time.Now()
 	status, out, err := h.govern(ctx, s, tc, actionID, name, args, intent, span)
+	if spec, ok := tools.Lookup(name); ok && (spec.Changes || networkTools[name]) {
+		out += h.egressNote(ctx, s, started)
+	}
 	span.End(status, out, err)
 	return out
+}
+
+// browserServiceSink is where the executor points Chrome's own Google
+// service calls; the egress proxy refuses them.
+const browserServiceSink = "0.0.0.0"
+
+// networkTools report network activity, so blocked requests are relevant to
+// their output.
+var networkTools = map[string]bool{"list_network_requests": true, "get_network_request": true, "wait_for": true}
+
+// egressNote tells the model which of this session's requests the egress
+// proxy refused during the step. It is added outside the untrusted page
+// output: it comes from the agent's own proxy, not from the page.
+func (h *Harness) egressNote(ctx context.Context, s *session.Session, since time.Time) string {
+	if h.cfg.Egress == nil {
+		return ""
+	}
+	from := since.Add(-500 * time.Millisecond) // requests can start just before the step is timed
+	if s.EgressSeen.After(from) {
+		from = s.EgressSeen
+	}
+	blocks, err := h.cfg.Egress.Since(ctx, s.Slot, from)
+	if err != nil {
+		h.log.Warn("could not read egress blocks", "err", err)
+		return ""
+	}
+	if len(blocks) == 0 {
+		return ""
+	}
+	s.EgressSeen = blocks[len(blocks)-1].Time
+	seen := map[string]bool{}
+	var lines []string
+	for _, b := range blocks {
+		if b.Host == browserServiceSink {
+			continue // Chrome's own service calls, redirected here by the executor
+		}
+		key := fmt.Sprintf("%s:%d (%s)", b.Host, b.Port, b.RuleID)
+		if !seen[key] {
+			seen[key] = true
+			lines = append(lines, "- "+key)
+		}
+		if len(lines) == 20 {
+			lines = append(lines, "- ...")
+			break
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "\n\nblocked_by_policy: the agent's own network policy refused these requests during this step. " +
+		"They are not the site's bug; failed requests to these hosts are caused by the policy:\n" + strings.Join(lines, "\n")
 }
 
 func (h *Harness) govern(ctx context.Context, s *session.Session, tc llm.ToolCall, actionID, name string,
@@ -553,7 +614,15 @@ func (h *Harness) browser(ctx context.Context, s *session.Session) (*executor.Br
 	if b := s.Browser(); b != nil {
 		return b, nil
 	}
-	b, err := executor.Start(ctx, h.cfg.Browser)
+	opts := h.cfg.Browser
+	if h.cfg.EgressURL != "" && opts.ProxyURL == "" {
+		u, err := egress.SlotURL(h.cfg.EgressURL, s.Slot)
+		if err != nil {
+			return nil, err
+		}
+		opts.ProxyServer = u
+	}
+	b, err := executor.Start(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
