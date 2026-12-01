@@ -48,6 +48,10 @@ var dns = fakeDNS{
 	"rebind.example.com":   {"93.184.215.16", "10.0.0.5"}, // one public, one private answer
 	"metadata.example.com": {"169.254.169.254"},
 	"v6.example.com":       {"::ffff:127.0.0.1"},
+	// DNS64 answers: synthesized NAT64 addresses next to the real IPv4 ones.
+	"dns64.example.com":          {"64:ff9b::df8:a240", "13.248.162.64"},
+	"dns64-metadata.example.com": {"64:ff9b::a9fe:a9fe"},              // embeds 169.254.169.254
+	"dns64-private.example.com":  {"93.184.215.17", "64:ff9b::a00:5"}, // embeds 10.0.0.5
 }
 
 func TestCheckURL(t *testing.T) {
@@ -82,6 +86,11 @@ func TestCheckURL(t *testing.T) {
 		{"https://v6.example.com/", false, "hard-private-ip"},
 		{"https://missing.example.com/", false, "hard-dns-failed"},
 		{"https://checkout.stripe.com/c/pay", false, "hard-payment-domain"},
+		{"https://dns64.example.com/", true, ""},
+		{"https://dns64-metadata.example.com/", false, "hard-private-ip"},
+		{"https://dns64-private.example.com/", false, "hard-private-ip"},
+		{"http://[64:ff9b::a9fe:a9fe]/", false, "hard-private-ip"},
+		{"http://[64:ff9b:1::a00:5]/", false, "hard-private-ip"}, // local-use NAT64 stays blocked
 	}
 	for _, c := range cases {
 		v := CheckURL(ctx, dns, allowed, c.url)
@@ -96,6 +105,10 @@ func TestCheckURL(t *testing.T) {
 	}
 	if v := CheckURL(ctx, dns, []string{"*"}, "http://169.254.169.254/"); v.OK {
 		t.Error("wildcard must not allow the metadata address")
+	}
+	// The proxy dials real addresses before synthesized NAT64 ones.
+	if v := CheckHost(ctx, dns, "dns64.example.com"); !v.OK || v.Addrs[0].String() != "13.248.162.64" {
+		t.Errorf("DNS64 host: %+v", v)
 	}
 	// Host names made of hex letters are not numeric IPs.
 	if nonCanonicalIPv4("fade.cafe") {

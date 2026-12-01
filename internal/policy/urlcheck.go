@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -50,16 +51,31 @@ var extraBlocked = []netip.Prefix{
 	netip.MustParsePrefix("198.51.100.0/24"), // documentation
 	netip.MustParsePrefix("203.0.113.0/24"),  // documentation
 	netip.MustParsePrefix("240.0.0.0/4"),     // reserved, includes broadcast
-	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64, embeds IPv4
 	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64
 	netip.MustParsePrefix("2001:db8::/32"),   // documentation
 }
 
+// nat64 is the NAT64 well-known prefix. DNS64 resolvers, common on
+// IPv6-first networks, answer for IPv4-only hosts with synthesized addresses
+// in it, such as 64:ff9b::df8:a240 for 13.248.162.64.
+var nat64 = netip.MustParsePrefix("64:ff9b::/96")
+
+// embedded4 returns the IPv4 address inside a NAT64 address.
+func embedded4(ip netip.Addr) netip.Addr {
+	b := ip.As16()
+	return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+}
+
 // BlockedIP reports whether the agent must never connect to ip: loopback,
 // private, link-local (which includes cloud metadata 169.254.169.254),
-// multicast, unspecified and other non-public ranges.
+// multicast, unspecified and other non-public ranges. A NAT64 address is
+// judged by the IPv4 address it embeds, so 64:ff9b::a9fe:a9fe (the metadata
+// address) stays blocked while a public host's DNS64 answer is allowed.
 func BlockedIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
+	if nat64.Contains(ip) {
+		return BlockedIP(embedded4(ip))
+	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || !ip.IsValid() {
 		return true
@@ -203,6 +219,9 @@ func resolvePublic(ctx context.Context, r Resolver, host string) ([]netip.Addr, 
 		}
 		addrs[i] = a.Unmap()
 	}
+	// Dial real addresses first: a synthesized NAT64 address works only
+	// where the network routes it.
+	sort.SliceStable(addrs, func(i, j int) bool { return !nat64.Contains(addrs[i]) && nat64.Contains(addrs[j]) })
 	return addrs, "", ""
 }
 
