@@ -22,6 +22,7 @@ on WSO2 Agent Manager with the Docker build type.
 - [Deploy on Agent Manager](#deploy-on-agent-manager)
 - [Implementation status](#implementation-status)
 - [Tracing](#tracing)
+- [Proxy mode: tools switched on and off in Agent Manager](#proxy-mode-tools-switched-on-and-off-in-agent-manager)
 - [Core idea](#core-idea-the-model-proposes-the-harness-decides)
 - [Architecture](#architecture)
 - [Trust boundaries](#trust-boundaries)
@@ -108,10 +109,11 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
 | Evidence: before/after screenshots with sha256 in the ledger | Built, local directory |
 | Session ownership from forwarded JWT, kill endpoint, session limits, idle timeout | Built |
 | Global kill switch | Built as `KILL_SWITCH_FILE` (Postgres flag in step 3) |
+| Proxy mode: browser behind an Agent Manager MCP proxy, tools switched on and off in the console; `mcp-bridge` service | Built ([Proxy mode](#proxy-mode-tools-switched-on-and-off-in-agent-manager)) |
 | OpenTelemetry traces to Agent Manager: turn, model-call and tool spans with governance attributes and `action_id` | Built ([Tracing](#tracing)) |
 | YAML policy file, visible-text vs accessible-name check, hit test over CDP | Step 2 |
 | Postgres ledger with INSERT-only role and anchoring, object store | Step 3 |
-| Approvals (pause and resume); `ask` decisions currently return "not run" | Step 4 |
+| Approvals: pause on `ask`, approve or deny in chat or by API, re-check on resume, expiry | Built ([Human approval](#human-approval)) |
 | Egress proxy deployment and NetworkPolicy | Step 5 |
 | LangGraphGo in `graph/` | Deferred: the harness owns the loop; add only if it earns its place |
 
@@ -157,6 +159,74 @@ invoke_agent chrome-debug-agent   traceloop.span.kind=agent, gen_ai.conversation
   no prompts, replies or page text.
 - **Verify on deployment:** how the trace view shows a tool span whose status is
   `denied` rather than an error.
+
+## Proxy mode: tools switched on and off in Agent Manager
+
+By default (`MCP_TRANSPORT=local`) the agent runs chrome-devtools-mcp itself, one
+Chrome per session inside its own container. In **proxy mode** the browser sits
+behind an Agent Manager **MCP proxy**, so an admin can switch individual browser
+tools on and off in the console without redeploying the agent.
+
+```
+agent ──X-API-Key──► Agent Manager gateway ──token──► mcp-bridge ──stdio──► chrome-devtools-mcp ─► Chrome
+         (CHROME_MCP_URL)   mcp-acl-list policy:         one Chrome per MCP session
+                            tools on/off from the console
+```
+
+chrome-devtools-mcp only speaks stdio, so [`mcp-bridge`](cmd/mcp-bridge/main.go)
+serves it over streamable HTTP. It starts a Chrome on each MCP session's first tool
+call and closes it when the session ends or times out.
+
+**What the console controls.** The tools the model may use are the harness's curated
+tools **intersected with** the tools the proxy offers:
+
+- When the agent's browser connection starts, it reads the proxy's tool list. A
+  curated tool is offered only if every chrome-devtools-mcp tool it needs is there,
+  including the ones the harness uses to govern it: switching off `take_snapshot`
+  also removes `click` and `hover`, because clicks cannot be re-checked without it.
+- A call to a tool that is not offered is denied (`deny-tool-disabled`) and traced.
+- The console can only take tools away. Switching on `type_text` or
+  `evaluate_script` does not let the agent type or run scripts: the harness never
+  offers them, and the bridge also refuses `initScript`, `promptText` and file-path
+  arguments.
+
+**Verify on deployment:** whether the gateway's `mcp-acl-list` policy also removes
+switched-off tools from `tools/list`, or only refuses calls. If it only refuses
+calls, the model may still see such a tool; its call is then refused at the gateway
+and reported as an error.
+
+### Set it up
+
+1. Deploy the bridge from the same image, with a random token
+   ([manifest](deploy/mcp-bridge.yaml)):
+   ```bash
+   kubectl create secret generic chrome-mcp-bridge --from-literal=token="$(openssl rand -hex 32)"
+   kubectl apply -f deploy/mcp-bridge.yaml
+   ```
+2. In Agent Manager, add an **MCP Server** with endpoint
+   `http://chrome-mcp-bridge.<namespace>.svc.cluster.local:8090/mcp`, the bridge token
+   as its upstream credential, and deploy it to each environment.
+3. On the MCP server's page, switch tools on or off.
+4. On the agent, attach the MCP server. Set the environment variable names to
+   `CHROME_MCP_URL` and `CHROME_MCP_API_KEY`, or tell the agent your names with
+   `MCP_PROXY_URL_VAR` and `MCP_PROXY_API_KEY_VAR`.
+5. Set `MCP_TRANSPORT=proxy` on the agent.
+
+| Bridge variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `8090` | Listen port |
+| `BRIDGE_TOKEN` | — (required in production) | Accepted as `Authorization: Bearer` or `X-API-Key` |
+| `BRIDGE_MAX_SESSIONS` | `3` | Browsers at once |
+| `BRIDGE_SESSION_TIMEOUT` | `10m` | Idle MCP sessions, and their Chrome, are closed |
+| `BRIDGE_HIDE_TOOLS` | — | Never offered, whatever the console allows |
+| `CHROME_PATH`, `CHROME_EXTRA_ARGS`, `EGRESS_PROXY_URL` | from the image | Same as the agent's |
+
+To try it locally without Agent Manager, point the agent straight at the bridge:
+
+```bash
+BRIDGE_TOKEN=dev MCP_COMMAND="npx -y chrome-devtools-mcp@1.13.0" go run ./cmd/mcp-bridge &
+MCP_TRANSPORT=proxy CHROME_MCP_URL=http://localhost:8090/mcp CHROME_MCP_API_KEY=dev go run ./cmd/agent
+```
 
 ## Core idea: the model proposes, the harness decides
 
@@ -376,8 +446,9 @@ denies that single action.
 
 - An approval covers one action and expires after `APPROVAL_TTL` (default 5 minutes).
   There is no "approve everything from now on".
-- The graph state is checkpointed to Postgres and the action marked
-  `PENDING_APPROVAL`. Chrome stays open in memory.
+- The action is recorded as `APPROVAL_REQUESTED` and the conversation and Chrome stay
+  in memory (one replica). Checkpointing to Postgres comes with the Postgres ledger
+  in step 3; until then a restart marks pending approvals `EXPIRED`.
 - On resume the harness re-runs the re-check and hit test. If the browser is gone (pod
   restart, idle timeout, kill) the approval fails with `SESSION_LOST`.
 - `SESSION_IDLE_TIMEOUT` must be longer than `APPROVAL_TTL`, so Chrome is not closed
@@ -385,10 +456,22 @@ denies that single action.
 - **One replica** until sessions get sticky routing; otherwise an approval can reach a
   pod that does not hold the session.
 
-**Approving from the chat.** The agent replies with an approval card and a short code.
-The user approves with `POST /approvals/{action_id}` or by replying `approve <code>` /
-`deny <code>` in the chat, which works even where the chat UI cannot render buttons.
-**Verify in spike:** whether the Agent Manager console chat can show approval buttons.
+**Approving from the chat.** The agent replies with an approval card and a short code,
+and the `/chat` response carries a `pending_approval` object (element, page, risk,
+rule, the agent's intent, expiry, screenshot and decision links). The user decides by
+replying `approve <code>` / `deny <code>` in the chat, which works even where the chat
+UI cannot render buttons, or with `POST /approvals/{action_id}`
+`{"decision": "approve" | "deny"}`. `GET /approvals/{action_id}/screenshot` returns the
+page as it looked when approval was requested.
+
+- A reply with the wrong code changes nothing and repeats the card.
+- Any other message cancels the pending action (`SUPERSEDED`) and starts a new turn.
+- On approval the harness re-checks the kill switch and budgets, then the element;
+  if the session's browser is gone the action is not run (`SESSION_LOST`).
+- Ledger phases: `APPROVAL_REQUESTED` → `APPROVED` (with `approver`) → `COMPLETED`, or
+  `REJECTED`, `EXPIRED`, `SUPERSEDED`.
+- **Verify on deployment:** whether the Agent Manager console chat can show approval
+  buttons for `pending_approval`.
 
 ## Action ledger and evidence
 
@@ -505,6 +588,7 @@ A hijacked model can only propose actions; the deterministic policy still decide
 | `POST /chat` | `{message, session_id?}` → `{response, session_id, pending_approval?}` | Any authenticated user |
 | `GET /health` | `{status, version, chrome}` | Unauthenticated |
 | `POST /approvals/{action_id}` | `{decision: approve\|deny}` | Session owner |
+| `GET /approvals/{action_id}/screenshot` | Page when approval was requested | Session owner |
 | `POST /sessions/{id}/kill` | Stop one session | Session owner or admin |
 | `GET /sessions/{id}/ledger` | Ledger rows for a session | Session owner or admin |
 | `POST /admin/kill-switch` | Set or clear the global kill flag | Admin |
@@ -531,12 +615,15 @@ combination.
 | `MAX_STEPS` | `15` | same | Tool-call rounds per chat turn |
 | `MAX_WALL_TIME` | `120s` | same | Per chat turn |
 | `MAX_CLICKS` / `MAX_HIGH_RISK_ACTIONS` | `10` / `3` | same | Per session |
+| `APPROVAL_TTL` | `5m` | same | How long a pending approval waits; must be shorter than `SESSION_IDLE_TIMEOUT` |
 | `MAX_SESSIONS` | `3` | same | Per pod |
 | `SESSION_IDLE_TIMEOUT` | `10m` | same | Closes idle sessions and their Chrome |
 | `MAX_TOOL_OUTPUT_CHARS` | `8000` | same | Trims snapshots and logs sent to the model |
 | `MAX_HISTORY_MESSAGES` | `60` | same | Conversation length kept per session |
 | `TOOL_TIMEOUT` | `30s` | same | Per browser tool call |
-| `MCP_COMMAND` | `chrome-devtools-mcp` | same | Set to `npx -y chrome-devtools-mcp@1.13.0` locally |
+| `MCP_TRANSPORT` | `local` | `local` or `proxy` | `proxy` reaches the browser through an Agent Manager MCP proxy |
+| `CHROME_MCP_URL` / `CHROME_MCP_API_KEY` | — | injected | Proxy mode: MCP proxy URL and key (names configurable with `MCP_PROXY_URL_VAR` / `MCP_PROXY_API_KEY_VAR`) |
+| `MCP_COMMAND` | `chrome-devtools-mcp` | same | Local mode. Set to `npx -y chrome-devtools-mcp@1.13.0` when running from source |
 | `CHROME_PATH` / `CHROME_EXTRA_ARGS` | set in the image | same | Chromium binary and container flags |
 | `EGRESS_PROXY_URL` | — | required once step 5 lands | Passed to Chrome as `--proxy-server` |
 | `LEDGER_PATH` | `./data/ledger.jsonl` | on a persistent volume | Replaced by `LEDGER_DATABASE_URL` in step 3 |
@@ -545,7 +632,7 @@ combination.
 | `AGENT_VERSION` | `dev` | release | Echoed in `/health` and chat responses |
 
 Planned: `POLICY_FILE` (step 2), `LEDGER_DATABASE_URL` and `EVIDENCE_BUCKET`
-(step 3), `APPROVAL_TTL` (step 4; must stay below `SESSION_IDLE_TIMEOUT`).
+(step 3).
 
 Tracing (set by Agent Manager): `AMP_OTEL_ENDPOINT` and `AMP_AGENT_API_KEY` turn
 tracing on; without them it is off. `AMP_TRACE_CONTENT=false` keeps prompts, replies

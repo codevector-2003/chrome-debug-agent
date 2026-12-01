@@ -1,6 +1,11 @@
 # Governed Chrome Debug Agent
 # Built by Agent Manager with the Docker build type (dockerfilePath: Dockerfile).
-# Runtime: Go binary + Node.js (chrome-devtools-mcp) + Debian Chromium.
+# Runtime: Go binaries + Node.js (chrome-devtools-mcp) + Debian Chromium.
+#
+# One image, two programs:
+#   agent       the agent (default entrypoint)
+#   mcp-bridge  chrome-devtools-mcp over streamable HTTP, for proxy mode
+#               (run with --entrypoint /usr/local/bin/mcp-bridge)
 
 FROM golang:1.26-bookworm AS build
 WORKDIR /src
@@ -8,7 +13,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/agent ./cmd/agent
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/agent ./cmd/agent \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/mcp-bridge ./cmd/mcp-bridge
 
 FROM node:22-bookworm-slim
 
@@ -24,7 +30,7 @@ RUN npm install -g chrome-devtools-mcp@1.13.0 && npm cache clean --force
 # disable password and card autofill.
 COPY policy/chromium-managed.json /etc/chromium/policies/managed/agent.json
 
-COPY --from=build /out/agent /usr/local/bin/agent
+COPY --from=build /out/agent /out/mcp-bridge /usr/local/bin/
 
 # Non-root, numeric UID so Kubernetes runAsNonRoot can verify it.
 RUN mkdir -p /app/data/evidence && chown -R 10014:10014 /app
@@ -41,5 +47,6 @@ ENV HOME=/tmp \
     LEDGER_PATH=/app/data/ledger.jsonl \
     EVIDENCE_DIR=/app/data/evidence
 
-EXPOSE 8000
+# 8000: agent. 8090: mcp-bridge.
+EXPOSE 8000 8090
 ENTRYPOINT ["/usr/local/bin/agent"]

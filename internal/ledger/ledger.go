@@ -25,6 +25,7 @@ package ledger
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +47,13 @@ const (
 	Completed      Phase = "COMPLETED"
 	OutcomeUnknown Phase = "OUTCOME_UNKNOWN"
 	SessionEvent   Phase = "SESSION"
+
+	// Approval lifecycle of an action the policy sent to a person.
+	ApprovalRequested Phase = "APPROVAL_REQUESTED"
+	Approved          Phase = "APPROVED"
+	Rejected          Phase = "REJECTED"
+	Expired           Phase = "EXPIRED"
+	Superseded        Phase = "SUPERSEDED" // the user moved on without deciding
 )
 
 // Record is one ledger row. It holds no screenshots and no page text: only
@@ -67,6 +75,7 @@ type Record struct {
 	URLHash    string    `json:"url_sha256,omitempty"`
 	Intent     string    `json:"intent,omitempty"`
 	Decision   string    `json:"decision,omitempty"`
+	Approver   string    `json:"approver,omitempty"`
 	RuleID     string    `json:"rule_id,omitempty"`
 	Risk       string    `json:"risk,omitempty"`
 	Result     string    `json:"result,omitempty"`
@@ -87,12 +96,15 @@ type Ledger struct {
 	now   func() time.Time
 }
 
-// Open opens (or creates) the ledger file. Actions that were allowed but have
-// no COMPLETED record (the process stopped mid-action) get an
-// OUTCOME_UNKNOWN record.
+// Open opens (or creates) the ledger file. Actions that were allowed (or
+// approved) but have no COMPLETED record (the process stopped mid-action) get
+// an OUTCOME_UNKNOWN record. Approvals still waiting for a decision get an
+// EXPIRED record: pending approvals live in memory and do not survive a
+// restart.
 func Open(path string) (*Ledger, error) {
 	l := &Ledger{path: path, heads: map[string]string{}, now: time.Now}
-	open := map[string]Record{} // action_id -> DECIDED(allow) record
+	open := map[string]Record{}    // action_id -> allowed or approved, not completed
+	waiting := map[string]Record{} // action_id -> approval requested, not decided
 	if f, err := os.Open(path); err == nil {
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
@@ -104,11 +116,21 @@ func Open(path string) (*Ledger, error) {
 			}
 			l.seq = r.Seq
 			l.heads[r.SessionID] = r.Hash
-			switch {
-			case r.Phase == Decided && r.Decision == "allow":
+			switch r.Phase {
+			case Decided:
+				if r.Decision == "allow" {
+					open[r.ActionID] = r
+				}
+			case ApprovalRequested:
+				waiting[r.ActionID] = r
+			case Approved:
+				delete(waiting, r.ActionID)
 				open[r.ActionID] = r
-			case r.Phase == Completed || r.Phase == OutcomeUnknown:
+			case Rejected, Expired, Superseded:
+				delete(waiting, r.ActionID)
+			case Completed, OutcomeUnknown:
 				delete(open, r.ActionID)
+				delete(waiting, r.ActionID)
 			}
 		}
 		f.Close()
@@ -129,6 +151,12 @@ func Open(path string) (*Ledger, error) {
 			return nil, err
 		}
 	}
+	for _, r := range waiting {
+		if _, err := l.Append(Record{SessionID: r.SessionID, ActionID: r.ActionID, Phase: Expired,
+			Tool: r.Tool, Error: "the agent restarted before the user decided"}); err != nil {
+			return nil, err
+		}
+	}
 	return l, nil
 }
 
@@ -142,12 +170,14 @@ func (l *Ledger) Append(r Record) (Record, error) {
 	r.Time = l.now().UTC()
 	r.PrevHash = l.heads[r.SessionID]
 	r.Hash = ""
-	r.Hash = hashOf(r)
-	b, err := json.Marshal(r)
+	unsigned, err := json.Marshal(r)
 	if err != nil {
 		l.seq--
 		return r, err
 	}
+	sum := sha256.Sum256(unsigned)
+	r.Hash = hex.EncodeToString(sum[:])
+	b := bytes.Replace(unsigned, []byte(`"hash":""`), []byte(`"hash":"`+r.Hash+`"`), 1)
 	if _, err := l.f.Write(append(b, '\n')); err != nil {
 		l.seq--
 		return r, fmt.Errorf("ledger write: %w", err)
@@ -179,11 +209,41 @@ func (l *Ledger) Session(sessionID string) ([]Record, error) {
 // Close closes the file.
 func (l *Ledger) Close() error { return l.f.Close() }
 
-func hashOf(r Record) string {
-	r.Hash = ""
-	b, _ := json.Marshal(r)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+// lineHash recomputes a record's hash from the exact bytes written to the
+// file, with the hash value blanked. Hashing the bytes rather than a
+// re-encoded struct keeps verification independent of the code version: a
+// verifier that does not know a newer field still checks the line exactly.
+func lineHash(line []byte, hash string) (string, bool) {
+	signed := []byte(`"hash":"` + hash + `"`)
+	if bytes.Count(line, signed) != 1 {
+		return "", false
+	}
+	sum := sha256.Sum256(bytes.Replace(line, signed, []byte(`"hash":""`), 1))
+	return hex.EncodeToString(sum[:]), true
+}
+
+type rawRecord struct {
+	Record
+	line []byte
+}
+
+func readRaw(path string) ([]rawRecord, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []rawRecord
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
+	for sc.Scan() {
+		var r Record
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			return nil, err
+		}
+		out = append(out, rawRecord{Record: r, line: append([]byte(nil), sc.Bytes()...)})
+	}
+	return out, sc.Err()
 }
 
 func readAll(path string) ([]Record, error) {
@@ -207,7 +267,7 @@ func readAll(path string) ([]Record, error) {
 
 // Verify walks every session chain in the file and returns the first break.
 func Verify(path string) error {
-	all, err := readAll(path)
+	all, err := readRaw(path)
 	if err != nil {
 		return err
 	}
@@ -216,7 +276,7 @@ func Verify(path string) error {
 		if r.PrevHash != heads[r.SessionID] {
 			return fmt.Errorf("seq %d: chain broken for session %s (a record was removed or reordered)", r.Seq, r.SessionID)
 		}
-		if hashOf(r) != r.Hash {
+		if got, ok := lineHash(r.line, r.Hash); !ok || got != r.Hash {
 			return fmt.Errorf("seq %d: hash mismatch (the record was edited)", r.Seq)
 		}
 		heads[r.SessionID] = r.Hash

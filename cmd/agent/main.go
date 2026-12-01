@@ -47,6 +47,20 @@ func main() {
 	}
 }
 
+func browserOptions(cfg config.Config, evidenceDir string) executor.Options {
+	if cfg.MCPTransport == "proxy" {
+		return executor.Options{ProxyURL: cfg.MCPProxyURL, ProxyAPIKey: cfg.MCPProxyAPIKey, ToolTimeout: cfg.ToolTimeout}
+	}
+	return executor.Options{
+		Command:        cfg.MCPCommand,
+		ChromePath:     cfg.ChromePath,
+		ProxyServer:    cfg.ProxyServer,
+		ChromeArgs:     cfg.ChromeArgs,
+		FilesystemRoot: evidenceDir,
+		ToolTimeout:    cfg.ToolTimeout,
+	}
+}
+
 func run(log *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -96,18 +110,12 @@ func run(log *slog.Logger) error {
 		MaxHistory:         cfg.MaxHistory,
 		EvidenceDir:        evidenceDir,
 		KillSwitchFile:     cfg.KillSwitchFile,
+		ApprovalTTL:        cfg.ApprovalTTL,
 		Env:                cfg.Env,
 		AgentID:            cfg.AgentID,
 		Model:              cfg.LLMModel,
 		Tracer:             telemetry.New(tcfg.TraceContent),
-		Browser: executor.Options{
-			Command:        cfg.MCPCommand,
-			ChromePath:     cfg.ChromePath,
-			ProxyServer:    cfg.ProxyServer,
-			ChromeArgs:     cfg.ChromeArgs,
-			FilesystemRoot: evidenceDir,
-			ToolTimeout:    cfg.ToolTimeout,
-		},
+		Browser:            browserOptions(cfg, evidenceDir),
 	}, model, engine, led, log)
 
 	sessions := session.NewManager(cfg.MaxSessions, cfg.SessionIdleTimeout, func(s *session.Session, reason string) {
@@ -132,7 +140,7 @@ func run(log *slog.Logger) error {
 	go func() { errc <- srv.ListenAndServe() }()
 	log.Info("agent listening", "port", cfg.Port, "mode", cfg.Mode, "tier", cfg.Tier,
 		"allowed_domains", cfg.AllowedDomains, "model", cfg.LLMModel, "llm_via_provider", cfg.LLMProviderKey != "",
-		"tracing", tracing, "trace_content", tcfg.TraceContent)
+		"tracing", tracing, "trace_content", tcfg.TraceContent, "mcp_transport", cfg.MCPTransport)
 
 	select {
 	case err := <-errc:

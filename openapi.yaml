@@ -40,6 +40,8 @@ paths:
                   session_id: { type: string }
                   mode: { type: string }
                   agent_version: { type: string }
+                  pending_approval:
+                    $ref: "#/components/schemas/PendingApproval"
         "400": { description: Invalid request }
         "401": { description: No user identity }
         "404": { description: Session not found or not owned by the caller }
@@ -67,6 +69,41 @@ paths:
       responses:
         "200": { description: The session was stopped }
         "404": { description: Session not found or not owned by the caller }
+  /approvals/{action_id}:
+    post:
+      summary: Approve or deny an action waiting for your decision
+      description: >-
+        Only the session's owner can decide. Approving runs the action after
+        re-checking it, then the agent continues. Equivalent to replying
+        "approve CODE" or "deny CODE" in the chat.
+      parameters:
+        - { name: action_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approve, deny] }
+      responses:
+        "200": { description: The agent's continued reply, same shape as /chat }
+        "400": { description: Invalid decision }
+        "404": { description: No action with that id is waiting for your approval }
+        "409": { description: The session is already handling a message }
+        "410": { description: The approval expired }
+  /approvals/{action_id}/screenshot:
+    get:
+      summary: The page as it looked when approval was requested
+      parameters:
+        - { name: action_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: PNG screenshot
+          content:
+            image/png: {}
+        "404": { description: No pending action or no screenshot }
   /sessions/{id}/ledger:
     get:
       summary: Read the audit ledger of one session
@@ -75,3 +112,24 @@ paths:
       responses:
         "200": { description: Ledger records, oldest first }
         "404": { description: Session not found or not owned by the caller }
+components:
+  schemas:
+    PendingApproval:
+      type: object
+      description: >-
+        An action paused until the caller approves or denies it. The facts come
+        from the harness; agent_intent is the agent's own stated reason.
+      properties:
+        action_id: { type: string }
+        code: { type: string, description: Type "approve CODE" or "deny CODE" in the chat }
+        tool: { type: string }
+        element: { type: string, example: 'button "Delete draft"' }
+        element_url: { type: string }
+        page_url: { type: string }
+        risk: { type: string, enum: [low, medium, high] }
+        rule_id: { type: string }
+        reason: { type: string }
+        agent_intent: { type: string }
+        expires_at: { type: string, format: date-time }
+        screenshot_url: { type: string }
+        decide_url: { type: string }

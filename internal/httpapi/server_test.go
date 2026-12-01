@@ -147,3 +147,24 @@ func TestSessionLimitAndBadInput(t *testing.T) {
 		t.Fatalf("third session over a limit of 2: %d", code)
 	}
 }
+
+func TestApprovalEndpoints(t *testing.T) {
+	srv := newServer(t, true)
+	if code, _ := do(t, "POST", srv.URL+"/approvals/abc", token("alice"), `{"decision":"maybe"}`); code != 400 {
+		t.Fatalf("bad decision: %d", code)
+	}
+	if code, _ := do(t, "POST", srv.URL+"/approvals/abc", token("alice"), `{"decision":"approve"}`); code != 404 {
+		t.Fatalf("unknown action: %d", code)
+	}
+	if code, _ := do(t, "POST", srv.URL+"/approvals/abc", "", `{"decision":"approve"}`); code != 401 {
+		t.Fatalf("no identity: %d", code)
+	}
+	if code, _ := do(t, "GET", srv.URL+"/approvals/abc/screenshot", token("alice"), ""); code != 404 {
+		t.Fatalf("unknown screenshot: %d", code)
+	}
+	// A chat reply without a pending approval carries no pending_approval.
+	_, out := do(t, "POST", srv.URL+"/chat", token("alice"), `{"message":"hi"}`)
+	if _, ok := out["pending_approval"]; ok {
+		t.Fatalf("unexpected pending_approval: %v", out)
+	}
+}

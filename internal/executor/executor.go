@@ -14,16 +14,25 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Package executor runs chrome-devtools-mcp as a child process (one per
-// session, so one Chrome per session) and calls its tools. It is the only
-// code that reaches the browser.
+// Package executor connects to chrome-devtools-mcp and calls its tools. It
+// is the only code that reaches the browser.
+//
+// Two transports:
+//   - local: chrome-devtools-mcp runs as a child process over stdio, one per
+//     session, so one Chrome per session inside the agent's container.
+//   - proxy: an Agent Manager MCP proxy over streamable HTTP. The proxy
+//     forwards to the mcp-bridge service, which starts one Chrome per MCP
+//     session. Tools switched off in the Agent Manager console are refused at
+//     the gateway.
 package executor
 
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -36,8 +45,13 @@ type Options struct {
 	ChromePath     string   // passed as --executablePath when set
 	ProxyServer    string   // egress proxy, passed as --proxyServer when set
 	ChromeArgs     []string // extra Chrome flags, e.g. --no-sandbox in containers
-	FilesystemRoot string   // the only directory tools may write to (evidence)
+	FilesystemRoot string   // the only directory tools may write to
 	ToolTimeout    time.Duration
+
+	// Proxy transport. When ProxyURL is set, Command and the Chrome options
+	// are not used: the bridge behind the proxy owns the browser.
+	ProxyURL    string // e.g. CHROME_MCP_URL injected by Agent Manager
+	ProxyAPIKey string // sent as X-API-Key, the MCP proxy default
 }
 
 // Fixed flags. They are not configurable because they are security or
@@ -49,8 +63,12 @@ type Options struct {
 //   - --no-file-navigations: refuses file: URLs, below the harness's check.
 //   - --redactNetworkHeaders: strips sensitive headers from network output.
 //   - --isolated: a temporary profile, deleted when the browser closes.
-func (o Options) args() []string {
-	a := append([]string{}, o.Command[1:]...)
+func (o Options) args() []string { return append(append([]string{}, o.Command[1:]...), o.Flags()...) }
+
+// Flags returns the chrome-devtools-mcp flags, without the command. The
+// mcp-bridge uses the same flags.
+func (o Options) Flags() []string {
+	var a []string
 	a = append(a,
 		"--headless",
 		"--isolated",
@@ -84,19 +102,31 @@ type Browser struct {
 	timeout time.Duration
 }
 
-// Start launches chrome-devtools-mcp and connects to it over stdio.
+// Start connects to the browser: through the MCP proxy when ProxyURL is
+// set, otherwise by launching chrome-devtools-mcp over stdio.
 func Start(ctx context.Context, o Options) (*Browser, error) {
-	if len(o.Command) == 0 {
-		return nil, fmt.Errorf("no MCP command configured")
+	var transport mcp.Transport
+	what := "start chrome-devtools-mcp"
+	if o.ProxyURL != "" {
+		what = "connect to the MCP proxy"
+		transport = &mcp.StreamableClientTransport{
+			Endpoint:   o.ProxyURL,
+			HTTPClient: &http.Client{Transport: headerTransport{key: o.ProxyAPIKey, next: http.DefaultTransport}},
+		}
+	} else {
+		if len(o.Command) == 0 {
+			return nil, fmt.Errorf("no MCP command configured")
+		}
+		cmd := exec.Command(o.Command[0], o.args()...)
+		cmd.Stderr = os.Stderr
+		transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: 3 * time.Second}
 	}
-	cmd := exec.Command(o.Command[0], o.args()...)
-	cmd.Stderr = os.Stderr
 	client := mcp.NewClient(&mcp.Implementation{Name: "chrome-debug-agent", Version: "0.1.0"}, nil)
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cs, err := client.Connect(cctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: 3 * time.Second}, nil)
+	cs, err := client.Connect(cctx, transport, nil)
 	if err != nil {
-		return nil, fmt.Errorf("start chrome-devtools-mcp: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	t := o.ToolTimeout
 	if t <= 0 {
@@ -105,10 +135,57 @@ func Start(ctx context.Context, o Options) (*Browser, error) {
 	return &Browser{cs: cs, timeout: t}, nil
 }
 
-// Result is the text output of a tool call.
+// headerTransport adds the MCP proxy API key to every request.
+type headerTransport struct {
+	key  string
+	next http.RoundTripper
+}
+
+func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.key != "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("X-API-Key", t.key)
+	}
+	return t.next.RoundTrip(r)
+}
+
+// Image is an image returned by a tool, such as a screenshot.
+type Image struct {
+	MIMEType string
+	Data     []byte
+}
+
+// Result is the output of a tool call. Images are kept apart from Text so
+// they never reach the model.
 type Result struct {
 	Text    string
 	IsError bool
+	Images  []Image
+}
+
+// Tools lists the tools the server offers. Behind an Agent Manager MCP
+// proxy, this reflects the tools switched on in the console if the gateway
+// filters the list; calls to switched-off tools are refused either way.
+func (b *Browser) Tools(ctx context.Context) ([]string, error) {
+	var names []string
+	cursor := ""
+	for {
+		cctx, cancel := context.WithTimeout(ctx, b.timeout)
+		res, err := b.cs.ListTools(cctx, &mcp.ListToolsParams{Cursor: cursor})
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("list tools: %w", err)
+		}
+		for _, t := range res.Tools {
+			names = append(names, t.Name)
+		}
+		if res.NextCursor == "" {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // Call runs one tool with a timeout.
@@ -123,17 +200,20 @@ func (b *Browser) Call(ctx context.Context, tool string, args map[string]any) (R
 		return Result{}, fmt.Errorf("%s: %w", tool, err)
 	}
 	var sb strings.Builder
+	out := Result{IsError: r.IsError}
 	for _, c := range r.Content {
 		switch v := c.(type) {
 		case *mcp.TextContent:
 			sb.WriteString(v.Text)
 		case *mcp.ImageContent:
-			sb.WriteString("[image omitted]")
+			out.Images = append(out.Images, Image{MIMEType: v.MIMEType, Data: v.Data})
+			sb.WriteString("[image]")
 		default:
 			sb.WriteString("[non-text content omitted]")
 		}
 	}
-	return Result{Text: sb.String(), IsError: r.IsError}, nil
+	out.Text = sb.String()
+	return out, nil
 }
 
 // Close stops chrome-devtools-mcp, which closes Chrome and deletes its

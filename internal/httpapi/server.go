@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/harness"
 	"github.com/wso2/agent-manager/samples/chrome-debug-agent/internal/ledger"
@@ -51,6 +52,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /chat", s.chat)
 	mux.HandleFunc("POST /sessions/{id}/kill", s.kill)
 	mux.HandleFunc("GET /sessions/{id}/ledger", s.sessionLedger)
+	mux.HandleFunc("POST /approvals/{id}", s.decide)
+	mux.HandleFunc("GET /approvals/{id}/screenshot", s.approvalScreenshot)
 	return mux
 }
 
@@ -62,10 +65,111 @@ type chatRequest struct {
 }
 
 type chatResponse struct {
-	Response     string `json:"response"`
-	SessionID    string `json:"session_id"`
-	Mode         string `json:"mode"`
-	AgentVersion string `json:"agent_version"`
+	Response        string           `json:"response"`
+	SessionID       string           `json:"session_id"`
+	Mode            string           `json:"mode"`
+	AgentVersion    string           `json:"agent_version"`
+	PendingApproval *pendingApproval `json:"pending_approval,omitempty"`
+}
+
+// pendingApproval describes an action waiting for the caller's decision.
+type pendingApproval struct {
+	ActionID      string    `json:"action_id"`
+	Code          string    `json:"code"`
+	Tool          string    `json:"tool"`
+	Element       string    `json:"element,omitempty"`
+	ElementURL    string    `json:"element_url,omitempty"`
+	PageURL       string    `json:"page_url,omitempty"`
+	Risk          string    `json:"risk,omitempty"`
+	RuleID        string    `json:"rule_id"`
+	Reason        string    `json:"reason"`
+	AgentIntent   string    `json:"agent_intent"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	ScreenshotURL string    `json:"screenshot_url,omitempty"`
+	DecideURL     string    `json:"decide_url"`
+}
+
+func (s *Server) respond(w http.ResponseWriter, sess *session.Session, reply string) {
+	resp := chatResponse{Response: reply, SessionID: sess.ID, Mode: string(sess.Mode), AgentVersion: s.Version}
+	if ap := sess.Pending(); ap != nil {
+		p := &pendingApproval{ActionID: ap.ActionID, Code: ap.Code, Tool: ap.Tool, PageURL: ap.PageURL,
+			Risk: ap.Risk, RuleID: ap.RuleID, Reason: ap.Reason, AgentIntent: ap.Intent, ExpiresAt: ap.ExpiresAt,
+			DecideURL: "/approvals/" + ap.ActionID}
+		if ap.Element != nil {
+			role := ap.Element.Role
+			if role == "" {
+				role = "text"
+			}
+			p.Element = role + " \"" + ap.Element.Name + "\""
+			p.ElementURL = ap.Element.URL
+		}
+		if len(ap.Screenshot) > 0 {
+			p.ScreenshotURL = "/approvals/" + ap.ActionID + "/screenshot"
+		}
+		resp.PendingApproval = p
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type decideRequest struct {
+	Decision string `json:"decision"` // "approve" or "deny"
+}
+
+// decide applies the caller's decision on one of their pending actions and
+// returns the agent's continued reply.
+func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.user(w, r)
+	if !ok {
+		return
+	}
+	var req decideRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil ||
+		(req.Decision != "approve" && req.Decision != "deny") {
+		writeError(w, http.StatusBadRequest, `request body must be {"decision": "approve"} or {"decision": "deny"}`)
+		return
+	}
+	actionID := r.PathValue("id")
+	sess, _, err := s.Sessions.FindPending(actionID, user)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "no action with that id is waiting for your approval")
+		return
+	}
+	if !sess.TryAcquire() {
+		writeError(w, http.StatusConflict, "this session is already handling a message")
+		return
+	}
+	defer sess.Release()
+	reply, err := s.Harness.Resolve(r.Context(), sess, actionID, req.Decision == "approve")
+	switch {
+	case errors.Is(err, harness.ErrExpired):
+		writeError(w, http.StatusGone, err.Error())
+		return
+	case errors.Is(err, harness.ErrNoPending):
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	case err != nil:
+		s.Log.Error("approval failed", "session", sess.ID, "err", err)
+		writeError(w, http.StatusBadGateway, "the agent could not continue: "+err.Error())
+		return
+	}
+	s.respond(w, sess, reply)
+}
+
+// approvalScreenshot returns the page as it looked when approval was
+// requested.
+func (s *Server) approvalScreenshot(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.user(w, r)
+	if !ok {
+		return
+	}
+	_, ap, err := s.Sessions.FindPending(r.PathValue("id"), user)
+	if err != nil || len(ap.Screenshot) == 0 {
+		writeError(w, http.StatusNotFound, "no screenshot for that action")
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(ap.Screenshot)
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
@@ -132,7 +236,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "the agent could not complete the request: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, chatResponse{Response: reply, SessionID: sess.ID, Mode: string(sess.Mode), AgentVersion: s.Version})
+	s.respond(w, sess, reply)
 }
 
 func (s *Server) kill(w http.ResponseWriter, r *http.Request) {

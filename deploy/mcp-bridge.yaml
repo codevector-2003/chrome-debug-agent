@@ -1,0 +1,72 @@
+# mcp-bridge: serves chrome-devtools-mcp over streamable HTTP so it can be
+# registered as an Agent Manager MCP server (proxy mode).
+#
+# Apply in a namespace the environment's gateway can reach, then register
+# http://chrome-mcp-bridge.<namespace>.svc.cluster.local:8090/mcp as the MCP
+# server endpoint, with the token below as its upstream credential.
+#
+#   kubectl create secret generic chrome-mcp-bridge --from-literal=token="$(openssl rand -hex 32)"
+#   kubectl apply -f deploy/mcp-bridge.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chrome-mcp-bridge
+  labels: { app: chrome-mcp-bridge }
+spec:
+  replicas: 1 # MCP sessions and their browsers live in memory
+  selector:
+    matchLabels: { app: chrome-mcp-bridge }
+  template:
+    metadata:
+      labels: { app: chrome-mcp-bridge }
+    spec:
+      # A real browser loading outside pages: use the gVisor runtime class
+      # when the node pool has one (see the isolation tiers docs).
+      # runtimeClassName: gvisor
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10014
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: bridge
+          image: chrome-debug-agent:dev # replace with your registry image
+          command: ["/usr/local/bin/mcp-bridge"]
+          ports:
+            - { name: mcp, containerPort: 8090 }
+          env:
+            - { name: PORT, value: "8090" }
+            - { name: ENVIRONMENT_TIER, value: "production" }
+            - { name: BRIDGE_MAX_SESSIONS, value: "3" }
+            - { name: BRIDGE_SESSION_TIMEOUT, value: "10m" }
+            # Never offered, whatever the console allows.
+            - { name: BRIDGE_HIDE_TOOLS, value: "type_text,press_key,fill,fill_form,upload_file,drag,take_heapsnapshot,screencast_start,screencast_stop,lighthouse_audit" }
+            # Set once the egress proxy is deployed (build step 5).
+            # - { name: EGRESS_PROXY_URL, value: "http://egress-proxy:3128" }
+            - name: BRIDGE_TOKEN
+              valueFrom:
+                secretKeyRef: { name: chrome-mcp-bridge, key: token }
+          readinessProbe:
+            httpGet: { path: /healthz, port: mcp }
+          livenessProbe:
+            httpGet: { path: /healthz, port: mcp }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: "1", memory: 1Gi }
+            limits: { memory: 3Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chrome-mcp-bridge
+spec:
+  selector: { app: chrome-mcp-bridge }
+  ports:
+    - { name: mcp, port: 8090, targetPort: mcp }

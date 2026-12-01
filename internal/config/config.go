@@ -48,8 +48,11 @@ type Config struct {
 	LLMModel       string
 
 	MaxSteps, MaxClicks, MaxHighRisk, MaxSessions, MaxToolOutputChars, MaxHistory int
-	MaxWallTime, SessionIdleTimeout, ToolTimeout                                  time.Duration
+	MaxWallTime, SessionIdleTimeout, ToolTimeout, ApprovalTTL                     time.Duration
 
+	MCPTransport   string // "local" or "proxy"
+	MCPProxyURL    string
+	MCPProxyAPIKey string
 	MCPCommand     []string
 	ChromePath     string
 	ChromeArgs     []string
@@ -79,6 +82,25 @@ func Load() (Config, error) {
 		KillSwitchFile: env("KILL_SWITCH_FILE", ""),
 	}
 
+	// Browser transport. In proxy mode the agent reaches chrome-devtools-mcp
+	// through an Agent Manager MCP proxy; Agent Manager injects the URL and API
+	// key under the variable names chosen in the agent's MCP configuration.
+	c.MCPTransport = strings.ToLower(env("MCP_TRANSPORT", "local"))
+	if c.MCPTransport == "proxy" {
+		urlVar := env("MCP_PROXY_URL_VAR", "CHROME_MCP_URL")
+		keyVar := env("MCP_PROXY_API_KEY_VAR", "CHROME_MCP_API_KEY")
+		c.MCPProxyURL = env(urlVar, "")
+		c.MCPProxyAPIKey = env(keyVar, "")
+		if c.MCPProxyURL == "" {
+			errs = append(errs, fmt.Errorf("MCP_TRANSPORT=proxy but %s is empty: attach the MCP server to the agent in this environment", urlVar))
+		}
+		if c.MCPProxyAPIKey == "" {
+			errs = append(errs, fmt.Errorf("MCP_TRANSPORT=proxy but %s is empty", keyVar))
+		}
+	} else if c.MCPTransport != "local" {
+		errs = append(errs, fmt.Errorf("MCP_TRANSPORT must be local or proxy, got %q", c.MCPTransport))
+	}
+
 	mode, err := policy.ParseMode(env("PERMISSION_MODE", "guarded"))
 	errs = append(errs, err)
 	c.Mode = mode
@@ -99,6 +121,7 @@ func Load() (Config, error) {
 	c.MaxWallTime = durEnv("MAX_WALL_TIME", 120*time.Second, &errs)
 	c.SessionIdleTimeout = durEnv("SESSION_IDLE_TIMEOUT", 10*time.Minute, &errs)
 	c.ToolTimeout = durEnv("TOOL_TIMEOUT", 30*time.Second, &errs)
+	c.ApprovalTTL = durEnv("APPROVAL_TTL", 5*time.Minute, &errs)
 
 	// LLM: an Agent Manager LLM Service Provider when attached, otherwise a
 	// direct OpenAI-compatible endpoint for local development.
@@ -126,6 +149,10 @@ func (c Config) validate() error {
 	if c.Tier != "dev" && c.Tier != "production" {
 		errs = append(errs, fmt.Errorf("ENVIRONMENT_TIER must be dev or production, got %q", c.Tier))
 	}
+	if c.SessionIdleTimeout <= c.ApprovalTTL {
+		errs = append(errs, fmt.Errorf("SESSION_IDLE_TIMEOUT (%s) must be longer than APPROVAL_TTL (%s), or a session can close while its approval is pending",
+			c.SessionIdleTimeout, c.ApprovalTTL))
+	}
 	if len(c.AllowedDomains) == 0 {
 		errs = append(errs, errors.New("ALLOWED_DOMAINS is empty"))
 	}
@@ -147,7 +174,7 @@ func (c Config) validate() error {
 	if c.Tier == "production" && !c.RequireUser {
 		errs = append(errs, errors.New("REQUIRE_USER cannot be false in production"))
 	}
-	if len(c.MCPCommand) == 0 {
+	if c.MCPTransport == "local" && len(c.MCPCommand) == 0 {
 		errs = append(errs, errors.New("MCP_COMMAND is empty"))
 	}
 	return errors.Join(errs...)

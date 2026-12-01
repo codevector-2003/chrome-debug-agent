@@ -43,15 +43,56 @@ type Session struct {
 
 	History  []llm.Message
 	Snapshot *snapshot.Snapshot
-	PageID   int
+
+	// Tools offered to the model and the enabled tool names, worked out
+	// from the browser's tool list when the browser starts.
+	Tools   []llm.Tool
+	Enabled map[string]bool
+	PageID  int
 
 	Clicks   int
 	HighRisk int
 
 	mu       sync.Mutex        // guards the fields below
+	pending  *Approval         // an action waiting for the user's decision
 	browser  *executor.Browser // started on first use; closed by Kill
 	lastUsed time.Time
 	killed   bool
+}
+
+// Approval is an action paused until the session's owner approves or
+// denies it. It covers this one action only.
+type Approval struct {
+	ActionID string
+	Code     string // short code the user types to decide in the chat
+	Tool     string
+	Args     map[string]any
+	Element  *snapshot.Element
+	Risk     string
+	RuleID   string
+	Reason   string
+	Intent   string
+	PageURL  string
+
+	Screenshot    []byte // PNG of the page when approval was requested
+	ScreenshotSHA string
+
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+// Pending returns the action waiting for a decision, if any.
+func (s *Session) Pending() *Approval {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pending
+}
+
+// SetPending replaces the pending action (nil clears it).
+func (s *Session) SetPending(a *Approval) {
+	s.mu.Lock()
+	s.pending = a
+	s.mu.Unlock()
 }
 
 // Browser returns the session's browser, or nil if it is not started.
@@ -156,6 +197,22 @@ func (m *Manager) Get(id, user string) (*Session, error) {
 		return nil, ErrNotFound
 	}
 	return s, nil
+}
+
+// FindPending returns the session of user whose pending action has the
+// given id.
+func (m *Manager) FindPending(actionID, user string) (*Session, *Approval, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sessions {
+		if s.User != user {
+			continue
+		}
+		if p := s.Pending(); p != nil && p.ActionID == actionID {
+			return s, p, nil
+		}
+	}
+	return nil, nil, ErrNotFound
 }
 
 // Kill stops a session immediately: its browser is closed even if a turn is

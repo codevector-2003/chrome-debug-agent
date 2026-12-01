@@ -17,6 +17,9 @@
 package ledger
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,5 +97,34 @@ func write(t *testing.T, path string, lines []string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A verifier must check lines exactly, even ones with fields it does not
+// know (written by a newer version).
+func TestVerifyIsIndependentOfCodeVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.jsonl")
+	l, _ := Open(path)
+	l.Append(Record{SessionID: "s", Phase: SessionEvent})
+	l.Close()
+	data, _ := os.ReadFile(path)
+	line := strings.TrimSpace(string(data))
+
+	// Re-sign the line as a newer version would, with an extra field.
+	var m map[string]any
+	_ = json.Unmarshal([]byte(line), &m)
+	newer := strings.Replace(line, `"phase":"SESSION"`, `"phase":"SESSION","future_field":"x"`, 1)
+	newer = strings.Replace(newer, `"hash":"`+m["hash"].(string)+`"`, `"hash":""`, 1)
+	sum := sha256.Sum256([]byte(newer))
+	newer = strings.Replace(newer, `"hash":""`, `"hash":"`+hex.EncodeToString(sum[:])+`"`, 1)
+	write(t, path, []string{newer})
+	if err := Verify(path); err != nil {
+		t.Fatalf("a line with an unknown field must still verify: %v", err)
+	}
+
+	// Editing the unknown field is still detected.
+	write(t, path, []string{strings.Replace(newer, `"future_field":"x"`, `"future_field":"y"`, 1)})
+	if err := Verify(path); err == nil {
+		t.Fatal("an edit to an unknown field must be detected")
 	}
 }
