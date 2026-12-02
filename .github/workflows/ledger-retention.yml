@@ -1,0 +1,39 @@
+# Daily ledger and evidence retention, for platforms where a Kubernetes
+# CronJob cannot be added (cloud Agent Manager). Runs cmd/ledger-retention
+# with the ledger_retention login, never the agent's.
+#
+# Set the repository secret RETENTION_DATABASE_URL to
+#   postgres://chrome_agent_retention:...@<host>:5432/<db>?sslmode=require
+# Without it the job does nothing. The database must accept connections from
+# GitHub's runners.
+name: ledger-retention
+
+on:
+  schedule:
+    - cron: "30 3 * * *" # daily, 03:30 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  retention:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RETENTION_DATABASE_URL: ${{ secrets.RETENTION_DATABASE_URL }}
+      LEDGER_RETENTION: 2160h  # 90 days
+      EVIDENCE_RETENTION: 168h # 7 days
+    steps:
+      - name: Skip when no database is configured
+        if: env.RETENTION_DATABASE_URL == ''
+        run: echo "RETENTION_DATABASE_URL is not set; nothing to do."
+      - uses: actions/checkout@v4
+        if: env.RETENTION_DATABASE_URL != ''
+      - uses: actions/setup-go@v5
+        if: env.RETENTION_DATABASE_URL != ''
+        with:
+          go-version-file: go.mod
+      - name: Remove expired evidence and sessions
+        if: env.RETENTION_DATABASE_URL != ''
+        run: go run ./cmd/ledger-retention

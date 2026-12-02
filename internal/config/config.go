@@ -69,6 +69,11 @@ type Config struct {
 
 	EgressAdminURL   string
 	EgressAdminToken string
+	// EgressMode is how Chrome's traffic is checked: "embedded" (a proxy in
+	// this process), "external" (a separate proxy at EGRESS_PROXY_URL),
+	// "bridge" (proxy transport: the mcp-bridge's own proxy applies) or "off".
+	EgressMode         string
+	EgressEmbeddedPort int
 }
 
 // Load reads the configuration.
@@ -139,6 +144,19 @@ func Load() (Config, error) {
 	c.ApprovalTTL = durEnv("APPROVAL_TTL", 5*time.Minute, &errs)
 	c.AnchorInterval = durEnv("ANCHOR_INTERVAL", 5*time.Minute, &errs)
 	c.EvidenceRetention = durEnv("EVIDENCE_RETENTION", 7*24*time.Hour, &errs)
+	c.EgressEmbeddedPort = intEnv("EGRESS_EMBEDDED_PORT", 3128, &errs)
+
+	// Egress. A separate proxy when EGRESS_PROXY_URL is set; otherwise the
+	// proxy runs inside the agent, so platforms where no extra deployment or
+	// NetworkPolicy can be added (cloud Agent Manager) still get it.
+	switch c.EgressMode = strings.ToLower(env("EGRESS_MODE", "")); {
+	case c.MCPTransport == "proxy":
+		c.EgressMode = "bridge"
+	case c.EgressMode == "" && c.ProxyServer != "":
+		c.EgressMode = "external"
+	case c.EgressMode == "":
+		c.EgressMode = "embedded"
+	}
 
 	// LLM: an Agent Manager LLM Service Provider when attached, otherwise a
 	// direct OpenAI-compatible endpoint for local development.
@@ -191,11 +209,27 @@ func (c Config) validate() error {
 	if c.Tier == "production" && c.LedgerDatabaseURL == "" {
 		errs = append(errs, errors.New("LEDGER_DATABASE_URL is required in production; the file ledger is for local development"))
 	}
-	if c.Tier == "production" && c.MCPTransport == "local" && c.ProxyServer == "" {
-		errs = append(errs, errors.New("EGRESS_PROXY_URL is required in production: Chrome must reach the web only through the egress proxy"))
+	switch c.EgressMode {
+	case "external":
+		if c.ProxyServer == "" {
+			errs = append(errs, errors.New("EGRESS_MODE=external needs EGRESS_PROXY_URL"))
+		}
+	case "embedded":
+		if c.ProxyServer != "" {
+			errs = append(errs, errors.New("EGRESS_MODE=embedded runs the proxy inside the agent; remove EGRESS_PROXY_URL, or use EGRESS_MODE=external"))
+		}
+		if c.EgressEmbeddedPort < 1024 || c.EgressEmbeddedPort+c.MaxSessions-1 > 65535 {
+			errs = append(errs, fmt.Errorf("EGRESS_EMBEDDED_PORT must leave room for MAX_SESSIONS ports between 1024 and 65535, got %d", c.EgressEmbeddedPort))
+		}
+	case "off", "bridge":
+	default:
+		errs = append(errs, fmt.Errorf("EGRESS_MODE must be embedded, external or off, got %q", c.EgressMode))
 	}
-	if c.EgressAdminURL != "" && c.ProxyServer == "" {
-		errs = append(errs, errors.New("EGRESS_ADMIN_URL is set but EGRESS_PROXY_URL is not"))
+	if c.Tier == "production" && c.EgressMode == "off" {
+		errs = append(errs, errors.New("EGRESS_MODE=off is not allowed in production: Chrome must reach the web only through the egress proxy"))
+	}
+	if c.EgressAdminURL != "" && c.EgressMode != "external" {
+		errs = append(errs, errors.New("EGRESS_ADMIN_URL is only used with a separate proxy (EGRESS_PROXY_URL)"))
 	}
 	if c.Tier == "production" && !c.RequireUser {
 		errs = append(errs, errors.New("REQUIRE_USER cannot be false in production"))

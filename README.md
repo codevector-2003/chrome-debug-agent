@@ -23,6 +23,7 @@ on WSO2 Agent Manager with the Docker build type.
 
 - [Run it locally](#run-it-locally)
 - [Deploy on Agent Manager](#deploy-on-agent-manager)
+- [Cloud Agent Manager](#cloud-agent-manager)
 - [Implementation status](#implementation-status)
 - [Tracing](#tracing)
 - [Evaluation](#evaluation)
@@ -95,8 +96,54 @@ CHROME_E2E=1 go test -run TestE2E ./internal/harness/ # real Chrome, needs examp
    (see [Configuration](#configuration)). Production refuses `ALLOWED_DOMAINS=*`,
    `auto` mode and `REQUIRE_USER=false` at startup.
 6. Sandbox tier: **T2 (gVisor)**. Resources: 1 GiB / 1 CPU request, 2 GiB limit.
-7. Mount a persistent volume at `/data` so the ledger survives restarts, and run
-   **one replica**.
+7. Set `LEDGER_DATABASE_URL` so the ledger survives restarts: Agent Manager's
+   `/data` volume is temporary. Run **one replica**: sessions and approvals live
+   in memory.
+
+The egress proxy runs inside the agent by default (embedded mode), so these steps
+are enough on any Agent Manager. A separate proxy deployment is optional; see
+[Network policy](#network-policy).
+
+## Cloud Agent Manager
+
+On a hosted Agent Manager you can set environment variables but not add
+Kubernetes objects: no extra deployments, NetworkPolicies or CronJobs. The agent
+covers each of those itself:
+
+| Needs a cluster object | On cloud Agent Manager |
+|---|---|
+| Egress proxy deployment, and a NetworkPolicy to reach it | **Embedded mode** (the default without `EGRESS_PROXY_URL`): the same proxy runs inside the agent on `127.0.0.1`, one port per session, and reports blocked requests to the model directly |
+| NetworkPolicy that keeps the pod off private addresses | The platform's own sandbox policy (DNS, the platform gateway, public addresses on 80/443) |
+| Postgres in the cluster | A hosted Postgres in `LEDGER_DATABASE_URL`, with `sslmode=require` |
+| `ledger-retention` CronJob | [`.github/workflows/ledger-retention.yml`](.github/workflows/ledger-retention.yml): a daily GitHub Actions job using the `ledger_retention` login from the repository secret `RETENTION_DATABASE_URL` |
+| gVisor node | Choose the **T2 (gVisor)** isolation tier for the environment, where your organization offers it |
+
+Environment variables for a cloud production environment:
+
+```
+ENVIRONMENT_TIER=production
+PERMISSION_MODE=ask            # or guarded
+ALLOWED_DOMAINS=shop.example.com,docs.example.com
+LLM_MODEL=gpt-4.1
+LEDGER_DATABASE_URL=postgres://chrome_agent:...@<host>:5432/<db>?sslmode=require
+```
+
+Plus the LLM provider, attached with its variables renamed to `LLM_PROVIDER_URL`
+and `LLM_PROVIDER_KEY`. No `EGRESS_*` variables: the startup log shows
+`"egress":"embedded"`.
+
+**What embedded mode does not cover.** A separate proxy enforced by a
+NetworkPolicy also holds if Chrome itself is compromised and ignores its proxy
+setting. In embedded mode that case is left to the sandbox policy and gVisor, so
+use the T2 tier wherever other people can reach the agent. Everything a page
+does in the normal course (sub-resources, redirects, `fetch`, WebSockets) still
+goes through the proxy, and requests to the agent's own ports on loopback are
+refused.
+
+**Check the database port first.** The sandbox policy seen on Agent Manager
+allows public addresses only on ports 80 and 443. If the agent stops at startup
+with a `ledger database` connection error, port 5432 is blocked: ask the
+platform team to allow your database host, or use a Postgres endpoint on 443.
 
 ## Implementation status
 
@@ -367,14 +414,18 @@ wander anywhere it is told to.
 
 Enforcement:
 
-1. **Egress proxy, as its own deployment** ([`cmd/egress-proxy`](cmd/egress-proxy/main.go),
+1. **Egress proxy, as its own deployment or inside the agent** ([`cmd/egress-proxy`](cmd/egress-proxy/main.go),
    [manifest](deploy/egress-proxy.yaml)). Chrome runs with `--proxy-server` pointing at
    it. For every connection, HTTPS tunnels and plain HTTP alike, the proxy resolves the
    host itself, refuses non-public addresses, numeric-IP tricks and ports other than
    80/443, and dials exactly the address it checked, so DNS rebinding cannot swap it.
    Redirects are not followed by the proxy: Chrome asks again and the target is checked.
-   It must be a separate deployment: a NetworkPolicy applies per pod, so a proxy inside
-   the agent pod would leave Chrome with the same direct internet access.
+   As a separate deployment it is strongest: a NetworkPolicy applies per pod, so only
+   a separate proxy can be enforced even against a compromised Chrome. Where no
+   deployment or policy can be added (cloud Agent Manager), the agent runs the same
+   proxy in its own process (`EGRESS_MODE=embedded`, the default without
+   `EGRESS_PROXY_URL`) and reads its blocks directly; see
+   [Cloud Agent Manager](#cloud-agent-manager).
    - **Per-session reporting.** The proxy listens on one port per session slot
      (`3128 + slot`); each session's Chrome uses its slot's port. After every step that
      can load pages or read network activity, the harness asks the proxy's admin API
@@ -770,8 +821,10 @@ combination.
 | `CHROME_MCP_URL` / `CHROME_MCP_API_KEY` | — | injected | Proxy mode: MCP proxy URL and key (names configurable with `MCP_PROXY_URL_VAR` / `MCP_PROXY_API_KEY_VAR`) |
 | `MCP_COMMAND` | `chrome-devtools-mcp` | same | Local mode. Set to `npx -y chrome-devtools-mcp@1.13.0` when running from source |
 | `CHROME_PATH` / `CHROME_EXTRA_ARGS` | set in the image | same | Chromium binary and container flags |
-| `EGRESS_PROXY_URL` | — | required (local mode) | Egress proxy base address, e.g. `http://chrome-egress-proxy:3128`; slot N uses port +N |
-| `EGRESS_ADMIN_URL` / `EGRESS_ADMIN_TOKEN` | — | recommended | Proxy admin API, so blocked requests are reported to the model |
+| `EGRESS_MODE` | `embedded`, or `external` when `EGRESS_PROXY_URL` is set | `embedded` or `external`; `off` is refused | Where Chrome's traffic is checked: a proxy inside the agent, or a separate deployment |
+| `EGRESS_EMBEDDED_PORT` | `3128` | same | Embedded mode: first loopback port; slot N uses port +N |
+| `EGRESS_PROXY_URL` | — | for a separate proxy | Separate egress proxy base address, e.g. `http://chrome-egress-proxy:3128`; slot N uses port +N |
+| `EGRESS_ADMIN_URL` / `EGRESS_ADMIN_TOKEN` | — | recommended with a separate proxy | Proxy admin API, so blocked requests are reported to the model |
 | `LEDGER_DATABASE_URL` | — (file ledger) | required | Postgres, a `ledger_writer` login; see [Postgres ledger](#postgres-ledger) |
 | `ANCHOR_DATABASE_URL` / `ANCHOR_INTERVAL` | same database / `5m` | a separate database is stronger | Where chain heads are anchored, and how often |
 | `LEDGER_PATH` | `./data/ledger.jsonl` | unused | File ledger for local development |
@@ -802,13 +855,13 @@ in every environment, or promotion is blocked.
 | Inbound auth | API Platform Gateway, OAuth policy with `forwardToken` |
 | LLM access and guardrails | AI Gateway, `LLM_PROVIDER_*` |
 | Container isolation | **T2 (gVisor)** in every environment other people can reach |
-| Network | Separate egress proxy deployment plus NetworkPolicy |
+| Network | The platform's sandbox NetworkPolicy, plus the egress proxy: embedded in the agent, or a separate deployment with its own policy where you can add one |
 | Per-environment rules | `PERMISSION_MODE`, `ALLOWED_DOMAINS`, `POLICY_FILE` |
 | Ledger and evidence | Agent's own Postgres and object store, provisioned separately. Never the Agent Manager platform database |
 | Build | Docker build type: multi-stage image with the Go binary, Node 22, Chromium and a pinned chrome-devtools-mcp, running as non-root |
 
-Resources: request 1 GiB memory and 1 CPU, limit 2 GiB. **Verify in spike:** which
-Chromium flags (`--no-sandbox`, `--disable-dev-shm-usage`) gVisor needs.
+Resources: request 1 GiB memory and 1 CPU, limit 2 GiB. Chromium runs under gVisor
+with `--no-sandbox --disable-dev-shm-usage` (set in the image), also on arm64.
 
 ## Package layout
 

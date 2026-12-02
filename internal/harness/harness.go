@@ -60,10 +60,11 @@ type Config struct {
 	Model              string // recorded on model-call spans
 	Browser            executor.Options
 	// EgressURL is the egress proxy's base address; a session's Chrome uses
-	// the port of its slot. Egress reads the proxy's blocked requests so the
-	// model can be told which of its requests the policy refused.
+	// the port of its slot. Egress reports the proxy's blocked requests so the
+	// model can be told which of its requests the policy refused: a client of
+	// a separate proxy's admin API, or the embedded proxy itself.
 	EgressURL string
-	Egress    *egress.Client
+	Egress    egress.Reporter
 	Tracer    *telemetry.Tracer // nil: spans go to the global provider (a no-op unless set up)
 }
 

@@ -103,11 +103,25 @@ func openEvidence(cfg config.Config, dir string, log *slog.Logger) (evidence.Sto
 	return d, "directory", func() { close(stop) }, nil
 }
 
-func egressClient(cfg config.Config) *egress.Client {
-	if cfg.EgressAdminURL == "" {
-		return nil
+// startEgress returns the proxy address Chrome uses, what reports the
+// requests it refused (nil when nothing can), and a stop function.
+func startEgress(cfg config.Config, log *slog.Logger) (string, egress.Reporter, func(), error) {
+	switch cfg.EgressMode {
+	case "embedded":
+		p := egress.New(egress.Config{Log: log})
+		base, stop, err := egress.ListenLocal(p, cfg.EgressEmbeddedPort, cfg.MaxSessions)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return base, p, stop, nil
+	case "external":
+		if cfg.EgressAdminURL == "" {
+			return cfg.ProxyServer, nil, func() {}, nil // refused requests are blocked but not reported
+		}
+		return cfg.ProxyServer, &egress.Client{AdminURL: cfg.EgressAdminURL, Token: cfg.EgressAdminToken}, func() {}, nil
+	default: // off, or bridge: the mcp-bridge applies its own proxy
+		return "", nil, func() {}, nil
 	}
-	return &egress.Client{AdminURL: cfg.EgressAdminURL, Token: cfg.EgressAdminToken}
 }
 
 func browserOptions(cfg config.Config, evidenceDir string) executor.Options {
@@ -158,6 +172,12 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
+	egressURL, egressReporter, stopEgress, err := startEgress(cfg, log)
+	if err != nil {
+		return err
+	}
+	defer stopEgress()
+
 	rules, err := policy.LoadRules(cfg.PolicyFile)
 	if err != nil {
 		return err // a bad policy file stops the agent instead of running with a wrong policy
@@ -179,8 +199,8 @@ func run(log *slog.Logger) error {
 		Env:                cfg.Env,
 		AgentID:            cfg.AgentID,
 		Model:              cfg.LLMModel,
-		EgressURL:          cfg.ProxyServer,
-		Egress:             egressClient(cfg),
+		EgressURL:          egressURL,
+		Egress:             egressReporter,
 		Tracer:             telemetry.New(tcfg.TraceContent),
 		Browser:            browserOptions(cfg, evidenceDir),
 	}, model, engine, led, log)
@@ -218,7 +238,7 @@ func run(log *slog.Logger) error {
 	go func() { errc <- srv.ListenAndServe() }()
 	log.Info("agent listening", "port", cfg.Port, "mode", cfg.Mode, "tier", cfg.Tier,
 		"allowed_domains", cfg.AllowedDomains, "model", cfg.LLMModel, "llm_via_provider", cfg.LLMProviderKey != "",
-		"tracing", tracing, "trace_content", tcfg.TraceContent, "mcp_transport", cfg.MCPTransport,
+		"tracing", tracing, "trace_content", tcfg.TraceContent, "mcp_transport", cfg.MCPTransport, "egress", cfg.EgressMode,
 		"ledger", ledgerKind, "evidence", evidenceKind, "policy", rules.Source, "policy_sha256", rules.SHA256, "policy_rules", rules.Len())
 
 	select {

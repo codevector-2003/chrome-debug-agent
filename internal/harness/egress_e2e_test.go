@@ -52,7 +52,9 @@ func (m mapDNS) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, er
 }
 
 // startEgress runs a real egress proxy whose "public" address leads to site.
-func startEgress(t *testing.T, site *httptest.Server) (proxyURL string, client *egress.Client) {
+// With embedded, the proxy runs in this process on 127.0.0.1, as in the
+// agent's embedded egress mode, and reports blocks directly.
+func startEgress(t *testing.T, site *httptest.Server, embedded bool) (proxyURL string, reporter egress.Reporter) {
 	t.Helper()
 	const fakePublic = "93.184.215.50"
 	p := egress.New(egress.Config{
@@ -66,6 +68,20 @@ func startEgress(t *testing.T, site *httptest.Server) (proxyURL string, client *
 		},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
+	if embedded {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		ln.Close()
+		base, stop, err := egress.ListenLocal(p, port, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+		return base, p
+	}
 	ps := httptest.NewServer(p.Handler(0))
 	as := httptest.NewServer(p.AdminHandler("admin-token"))
 	t.Cleanup(ps.Close)
@@ -80,6 +96,11 @@ func TestEgressE2E(t *testing.T) {
 	if os.Getenv("CHROME_E2E") != "1" {
 		t.Skip("set CHROME_E2E=1 to run against a real Chrome")
 	}
+	t.Run("separate proxy", func(t *testing.T) { egressE2E(t, false) })
+	t.Run("embedded proxy", func(t *testing.T) { egressE2E(t, true) })
+}
+
+func egressE2E(t *testing.T, embedded bool) {
 	cmd := strings.Fields(os.Getenv("MCP_COMMAND"))
 	if len(cmd) == 0 {
 		cmd = []string{"npx", "-y", "chrome-devtools-mcp@1.13.0"}
@@ -97,7 +118,7 @@ func TestEgressE2E(t *testing.T) {
 		}
 	}))
 	defer site.Close()
-	proxyURL, admin := startEgress(t, site)
+	proxyURL, admin := startEgress(t, site, embedded)
 
 	dir := t.TempDir()
 	led, _ := ledger.Open(filepath.Join(dir, "ledger.jsonl"))

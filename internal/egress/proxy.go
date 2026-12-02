@@ -21,8 +21,9 @@
 //
 // For every connection it resolves the host itself, refuses non-public
 // addresses and numeric-IP tricks, and then dials exactly the address it
-// checked. It runs as its own deployment so a Kubernetes NetworkPolicy can
-// force the agent pod through it.
+// checked. It runs as its own deployment, so a Kubernetes NetworkPolicy can
+// force the agent pod through it, or embedded in the agent process (see
+// ListenLocal) where extra deployments and policies cannot be added.
 //
 // The proxy listens on one port per session slot. Blocked requests are kept
 // per slot, so the harness can tell the model which of its own requests were
