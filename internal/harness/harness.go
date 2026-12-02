@@ -96,7 +96,7 @@ func New(cfg Config, model LLM, engine *policy.Engine, l ledger.Store, log *slog
 const systemPrompt = `You are a web debugging agent. You open pages in a real Chrome browser and find out why they are broken: console errors, failed or slow network requests, missing or broken elements, and performance problems.
 
 How to work:
-- Start by opening the page the user names, then collect evidence: console messages, network requests, a snapshot, and a performance trace when speed is the concern.
+- Start by opening the page the user names, then collect evidence: console messages, network requests, a snapshot, and a performance trace when speed is the concern. The trace reloads the page that is open, so open the page first.
 - To click, take a snapshot first and use an element's uid. Take a new snapshot after the page changes.
 - Every tool call needs an "intent": one sentence saying why. Be specific and honest; a person may read it before approving.
 - You cannot type, fill forms, upload files or run JavaScript. Do not try to work around this.
@@ -559,6 +559,15 @@ func (h *Harness) run(ctx context.Context, s *session.Session, actionID, name st
 	case "get_network_request":
 		mcpArgs = map[string]any{"pageId": s.PageID, "reqid": intArg(args, "reqid")}
 	case "performance_start_trace":
+		// The trace reloads the tab that is open. On a blank tab it would
+		// measure about:blank and report that as the site's performance.
+		r, err := b.Call(ctx, "list_pages", nil)
+		if err != nil {
+			return "", nil, fmt.Errorf("could not check the open page: %w", err)
+		}
+		if _, url, ok := selectedPage(r.Text); !ok || url == "" || url == "about:blank" {
+			return "", nil, errors.New("NO_PAGE_OPEN: the current tab is blank. Open the page with navigate first; the trace reloads the page that is open")
+		}
 		mcpArgs = map[string]any{"pageId": s.PageID, "reload": true, "autoStop": true}
 	case "performance_analyze_insight":
 		mcpArgs = map[string]any{"pageId": s.PageID, "insightSetId": strArg(args, "insight_set_id"),

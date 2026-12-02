@@ -100,7 +100,7 @@ var Specs = []Spec{
 		Description: "Get one network request in full: headers, status and response body.",
 		Properties:  map[string]any{"reqid": num("Request id from list_network_requests.")}, Required: []string{"reqid"}},
 	{Name: "performance_start_trace", Needs: []string{"performance_start_trace", "list_pages"}, Class: policy.ClassNavigate, Changes: true,
-		Description: "Reload the page while recording a performance trace, then return the Core Web Vitals and available insights."},
+		Description: "Reload the page open in the current tab while recording a performance trace, then return the Core Web Vitals and available insights. It takes no URL: open the page with navigate first."},
 	{Name: "performance_analyze_insight", Needs: []string{"performance_analyze_insight"}, Class: policy.ClassRead,
 		Description: "Explain one performance insight from the last trace.",
 		Properties: map[string]any{

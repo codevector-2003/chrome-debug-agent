@@ -34,6 +34,7 @@ import (
 	"github.com/codevector-2003/chrome-debug-agent/internal/llm"
 	"github.com/codevector-2003/chrome-debug-agent/internal/policy"
 	"github.com/codevector-2003/chrome-debug-agent/internal/session"
+	"github.com/codevector-2003/chrome-debug-agent/internal/tools"
 )
 
 // scripted is a fake model that plays a fixed investigation.
@@ -194,5 +195,52 @@ func TestE2E(t *testing.T) {
 	}
 	if s.Clicks != 1 {
 		t.Fatalf("clicks = %d, want 1 (the denied click must not count)", s.Clicks)
+	}
+}
+
+// TestTraceNeedsOpenPage: a trace on a blank tab is refused instead of
+// measuring about:blank; after navigating, it measures the page.
+func TestTraceNeedsOpenPage(t *testing.T) {
+	if os.Getenv("CHROME_E2E") != "1" {
+		t.Skip("set CHROME_E2E=1 to run against a real Chrome")
+	}
+	cmd := strings.Fields(os.Getenv("MCP_COMMAND"))
+	if len(cmd) == 0 {
+		cmd = []string{"npx", "-y", "chrome-devtools-mcp@1.13.0"}
+	}
+	dir := t.TempDir()
+	led, err := ledger.Open(filepath.Join(dir, "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+	h := New(Config{
+		MaxSteps: 10, MaxClicks: 5, MaxHighRisk: 2, MaxToolOutputChars: 20000, ApprovalTTL: time.Minute,
+		MaxWallTime: 3 * time.Minute, MaxHistory: 60, Env: "test",
+		Browser: executor.Options{Command: cmd, ToolTimeout: 90 * time.Second},
+	}, &scripted{t: t, calls: func(int, string) []llm.ToolCall { return nil }},
+		&policy.Engine{Allowed: []string{"example.com"}, Resolver: policy.DefaultResolver}, led,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	mgr := session.NewManager(1, time.Minute, nil)
+	defer mgr.CloseAll()
+	s, _ := mgr.Create("alice", policy.ModeGuarded)
+	ctx := context.Background()
+	b, err := h.browser(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, _ := b.Tools(ctx)
+	s.Tools, s.Enabled = tools.For(names)
+
+	out := h.act(ctx, s, call("t1", "performance_start_trace", map[string]any{"intent": "measure the page"}))
+	if !strings.Contains(out, "NO_PAGE_OPEN") {
+		t.Fatalf("a trace on a blank tab must be refused, got: %.300s", out)
+	}
+	if out := h.act(ctx, s, call("n1", "navigate", map[string]any{"url": "https://example.com/", "intent": "open the page"})); !strings.Contains(out, "tool_result") {
+		t.Fatalf("navigate: %.300s", out)
+	}
+	out = h.act(ctx, s, call("t2", "performance_start_trace", map[string]any{"intent": "measure the page"}))
+	if strings.Contains(out, "NO_PAGE_OPEN") || !strings.Contains(out, "example.com") {
+		t.Fatalf("the trace should measure example.com, got: %.500s", out)
 	}
 }
